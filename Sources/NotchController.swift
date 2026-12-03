@@ -877,19 +877,17 @@ final class NotchController: NSObject, ObservableObject {
     }
 }
 
-// MARK: - 灵动岛暗曜石高对比度色彩系统（Apple Live Activity 风格）
+// MARK: - 灵动岛纯黑高对比度色彩系统（与 MacBook 顶部刘海纯黑 #000000 完全一致）
 
 private enum IslandPalette {
-    static let floatingTop = Color(hex: 0x17181E)
-    static let floatingBottom = Color(hex: 0x0B0C0F)
-    static let notchBottom = Color(hex: 0x0A0B0E)
+    static let bg = Color.black
 
     static let ink = Color.white
     static let secondary = Color.white.opacity(0.54)
     static let muted = Color.white.opacity(0.35)
-    static let hairline = Color.white.opacity(0.075)
-    static let subtleFill = Color.white.opacity(0.06)
-    static let activeFill = Color.white.opacity(0.13)
+    static let hairline = Color.white.opacity(0.08)
+    static let subtleFill = Color.white.opacity(0.07)
+    static let activeFill = Color.white.opacity(0.14)
     static let paused = Color(hex: 0xFFCC00)
 
     static func accent(_ p: Phase) -> Color {
@@ -1001,33 +999,13 @@ private struct NotchIslandContainer: View {
     private var notchWrappedCard: some View {
         let shape = NotchShape(topEarRadius: earRadius, bottomCornerRadius: notchBottomRadius)
         let rim = NotchRimShape(topEarRadius: earRadius, bottomCornerRadius: notchBottomRadius)
-        let shadowRadius: CGFloat = vm.isExpanded ? 22 : (vm.toast != nil ? 14 : 6)
-        let shadowY: CGFloat = vm.isExpanded ? 11 : (vm.toast != nil ? 6 : 2)
-        let shadowAlpha: Double = vm.isExpanded ? 0.52 : (vm.toast != nil ? 0.34 : 0.14)
-        let rimAlpha: Double = vm.isExpanded ? 0.15 : (vm.toast != nil ? 0.13 : 0.08)
+        let shadowRadius: CGFloat = vm.isExpanded ? 20 : (vm.toast != nil ? 14 : 6)
+        let shadowY: CGFloat = vm.isExpanded ? 9 : (vm.toast != nil ? 6 : 2)
+        let shadowAlpha: Double = vm.isExpanded ? 0.58 : (vm.toast != nil ? 0.42 : 0.18)
+        let rimAlpha: Double = (vm.isExpanded || vm.toast != nil) ? 0.07 : 0
 
         return islandInner
-            .background(
-                ZStack {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black, location: 0.45),
-                            .init(color: vm.isExpanded ? IslandPalette.notchBottom : .black, location: 1.0),
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    if vm.isExpanded {
-                        RadialGradient(
-                            colors: [activeTint.opacity(model.isRunning ? 0.11 : 0.05), .clear],
-                            center: .bottomLeading,
-                            startRadius: 8,
-                            endRadius: 210
-                        )
-                    }
-                }
-            )
+            .background(IslandPalette.bg)
             .clipShape(shape)
             .overlay(
                 rim.stroke(
@@ -1036,7 +1014,7 @@ private struct NotchIslandContainer: View {
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: 0.8
+                    lineWidth: 0.65
                 )
                 .allowsHitTesting(false)
             )
@@ -1045,39 +1023,22 @@ private struct NotchIslandContainer: View {
 
     private var floatingCapsuleCard: some View {
         let shape = RoundedRectangle(cornerRadius: floatingRadius, style: .continuous)
-        let shadowRadius: CGFloat = vm.isExpanded ? 22 : (vm.toast != nil ? 14 : 5)
-        let shadowY: CGFloat = vm.isExpanded ? 11 : (vm.toast != nil ? 6 : 2.5)
-        let shadowAlpha: Double = vm.isExpanded ? 0.50 : (vm.toast != nil ? 0.38 : 0.28)
-        let topBorderAlpha: Double = vm.isExpanded ? 0.21 : 0.18
-        let bottomBorderAlpha: Double = vm.isExpanded ? 0.07 : 0.06
+        let shadowRadius: CGFloat = vm.isExpanded ? 20 : (vm.toast != nil ? 14 : 5.5)
+        let shadowY: CGFloat = vm.isExpanded ? 9 : (vm.toast != nil ? 6 : 2.5)
+        let shadowAlpha: Double = vm.isExpanded ? 0.58 : (vm.toast != nil ? 0.44 : 0.36)
+        let borderAlpha: Double = (vm.isExpanded || vm.toast != nil) ? 0.06 : 0
 
         return islandInner
-            .background(
-                ZStack {
-                    LinearGradient(
-                        colors: [IslandPalette.floatingTop, IslandPalette.floatingBottom],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    if vm.isExpanded || vm.toast != nil {
-                        RadialGradient(
-                            colors: [activeTint.opacity(model.isRunning ? 0.14 : 0.06), .clear],
-                            center: .topLeading,
-                            startRadius: 4,
-                            endRadius: 190
-                        )
-                    }
-                }
-            )
+            .background(IslandPalette.bg)
             .clipShape(shape)
             .overlay(
                 shape.strokeBorder(
                     LinearGradient(
-                        colors: [Color.white.opacity(topBorderAlpha), Color.white.opacity(bottomBorderAlpha)],
+                        colors: [.clear, Color.white.opacity(borderAlpha)],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: 0.75
+                    lineWidth: 0.6
                 )
                 .allowsHitTesting(false)
             )

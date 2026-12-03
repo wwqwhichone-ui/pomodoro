@@ -1,8 +1,8 @@
-// MacBook 摄像头刘海灵动岛控制器：
-// - 自动识别内建屏幕物理刘海（safeAreaInsets.top + auxiliaryTopLeft/RightArea），无刘海屏自动回退为顶部居中胶囊
-// - 常态下贴合摄像头左右双翼显示阶段进度环与实时倒计时（0 像素工作区占用，不被菜单栏挤压隐藏）
-// - 鼠标移入摄像头区域丝滑展开完整控制舱（开始/暂停/重置/跳过、阶段切换、内外打断与撤销、当前任务完成/切换/快速新建）
-// - 岛外透明区域动态开启 ignoresMouseEvents，100% 穿透点击不遮挡菜单栏与应用标签页
+// MacBook 灵动岛与伴生悬浮胶囊控制器：
+// - 无冲突居中时：以顶部无描边反弯轮廓无缝融合摄像头物理黑边，左右双翼对称显示进度环与倒计时
+// - 旁侧伴生或无刘海屏时：化作菜单栏垂直居中的真悬浮圆胶囊（iOS Split Dynamic Island 风格），绝不伪造第二块假刘海
+// - 鼠标移入丝滑展开为高对比度暗曜石实时活动面板（圆形进度拨盘主控 + 圆润等宽大数字 + 极简无框底栏）
+// - 岛外透明区域动态开启 ignoresMouseEvents，100% 穿透点击不遮挡菜单栏与应用窗口
 import AppKit
 import Combine
 import CoreGraphics
@@ -61,7 +61,7 @@ struct NotchMetrics: Equatable {
     }
 }
 
-// MARK: - 灵动岛轮廓（顶部向外反弯贴合屏幕黑边，底部平滑圆角）
+// MARK: - 居中物理刘海轮廓（仅在包裹真实摄像头时使用）
 
 struct NotchShape: Shape {
     var topEarRadius: CGFloat
@@ -103,11 +103,46 @@ struct NotchShape: Shape {
     }
 }
 
+/// 居中刘海专用下缘高光描边（开放路径：绝不在顶部黑边与反弯耳角画线，杜绝毛刺）
+private struct NotchRimShape: Shape {
+    var topEarRadius: CGFloat
+    var bottomCornerRadius: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(topEarRadius, bottomCornerRadius) }
+        set {
+            topEarRadius = newValue.first
+            bottomCornerRadius = newValue.second
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let inset: CGFloat = 0.45
+        let r = rect.insetBy(dx: inset, dy: inset)
+        let ear = min(max(0, topEarRadius), r.height * 0.42, r.width * 0.15)
+        let bodyW = max(1, r.width - ear * 2)
+        let br = min(max(2, bottomCornerRadius), r.height * 0.5, bodyW * 0.5)
+
+        let xL = r.minX + ear
+        let xR = r.maxX - ear
+        let yStart = r.minY + ear
+        let yB = r.maxY
+
+        var p = Path()
+        p.move(to: CGPoint(x: xL, y: yStart))
+        p.addLine(to: CGPoint(x: xL, y: yB - br))
+        p.addQuadCurve(to: CGPoint(x: xL + br, y: yB), control: CGPoint(x: xL, y: yB))
+        p.addLine(to: CGPoint(x: xR - br, y: yB))
+        p.addQuadCurve(to: CGPoint(x: xR, y: yB - br), control: CGPoint(x: xR, y: yB))
+        p.addLine(to: CGPoint(x: xR, y: yStart))
+        return p
+    }
+}
+
 // MARK: - 突破菜单栏高度限制的无激活悬浮面板
 
 private final class NotchPanel: NSPanel {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-        // 允许窗口贴齐物理屏幕最顶端（进入 safeArea / 菜单栏区域）
         frameRect
     }
 
@@ -137,7 +172,7 @@ final class NotchViewModel: ObservableObject {
     @Published var isPickingTask = false
     @Published var isEditingText = false
     @Published var toast: NotchToast? = nil
-    @Published var cardSize: CGSize = CGSize(width: 320, height: 32)
+    @Published var cardSize: CGSize = CGSize(width: 90, height: 28)
 
     init(metrics: NotchMetrics, anchorX: CGFloat, wrapsPhysicalCamera: Bool, externalNotchOwner: String?) {
         self.metrics = metrics
@@ -160,7 +195,7 @@ private struct NotchCardSizeKey: PreferenceKey {
 final class NotchController: NSObject, ObservableObject {
     static let shared = NotchController()
 
-    private static let canvasSize = NSSize(width: 480, height: 430)
+    private static let canvasSize = NSSize(width: 480, height: 460)
     private static let ignoredOwners: Set<String> = [
         "Window Server", "Dock", "Control Center", "控制中心",
         "SystemUIServer", "Notification Center", "通知中心",
@@ -366,21 +401,24 @@ final class NotchController: NSObject, ObservableObject {
         refreshConflictAndPosition(animated: true)
     }
 
-    /// 收起主窗口时在摄像头处轻弹提示，让用户立刻看到灵动岛位置
+    /// 收起主窗口时在灵动岛轻弹提示
     func announceDocked() {
         guard let model else { return }
         if !isEnabled {
             UserDefaults.standard.set(true, forKey: Key.notch)
             setEnabled(true)
         }
+        let subtitle = vm?.wrapsPhysicalCamera == true
+            ? "鼠标移至摄像头处即可展开控制舱"
+            : "鼠标移至顶部胶囊即可展开控制舱"
         presentToast(
             NotchToast(
-                title: "已收起到刘海灵动岛",
-                subtitle: "鼠标移至摄像头处即可展开快捷控制",
+                title: "已收起到灵动岛",
+                subtitle: subtitle,
                 phase: model.phase,
                 showStartAction: !model.isRunning
             ),
-            duration: 2.4
+            duration: 2.3
         )
     }
 
@@ -426,13 +464,13 @@ final class NotchController: NSObject, ObservableObject {
     func presentToast(_ item: NotchToast, duration: TimeInterval) {
         guard let vm, !vm.isExpanded else { return }
         toastWorkItem?.cancel()
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.8)) {
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
             vm.toast = item
         }
         ensureWatchdogRunning()
         let work = DispatchWorkItem { [weak self] in
             guard let self, let vm = self.vm else { return }
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                 vm.toast = nil
             }
             self.evaluatePointer()
@@ -444,11 +482,12 @@ final class NotchController: NSObject, ObservableObject {
     // MARK: 第三方刘海应用冲突检测、伴生副岛定位与鼠标追踪
 
     private static func defaultSideOffset(for m: NotchMetrics) -> CGFloat {
-        m.hasPhysicalNotch ? round(m.notchWidth / 2 + 162) : 170
+        // 紧凑悬浮胶囊仅约 80pt 宽，贴靠在主刘海岛旁约 28pt 呼吸间距处，形成 iOS 分体双灵动岛视觉
+        m.hasPhysicalNotch ? round(m.notchWidth / 2 + 132) : 160
     }
 
     private static func clampAnchorX(_ x: CGFloat, in m: NotchMetrics) -> CGFloat {
-        let margin = min(185, m.screenFrame.width * 0.25)
+        let margin = min(180, m.screenFrame.width * 0.24)
         return min(max(x, m.screenFrame.minX + margin), m.screenFrame.maxX - margin)
     }
 
@@ -489,7 +528,7 @@ final class NotchController: NSObject, ObservableObject {
         if d.object(forKey: Key.notchCustomOffset) != nil {
             let offset = CGFloat(d.double(forKey: Key.notchCustomOffset))
             let x = Self.clampAnchorX(m.centerX + offset, in: m)
-            let wraps = m.hasPhysicalNotch && abs(x - m.centerX) < 75 && conflictOwner == nil
+            let wraps = m.hasPhysicalNotch && abs(x - m.centerX) < 70 && conflictOwner == nil
             return (x, wraps)
         }
 
@@ -553,14 +592,13 @@ final class NotchController: NSObject, ObservableObject {
         guard let panel, let vm else { return }
         let m = vm.metrics
         var clamped = Self.clampAnchorX(rawX, in: m)
-        // 无冲突时拖回摄像头附近自动磁吸居中
         if vm.externalNotchOwner == nil && abs(clamped - m.centerX) < 16 {
             clamped = m.centerX
         }
         let offset = clamped - m.centerX
         d.set(Double(offset), forKey: Key.notchCustomOffset)
         if !hasCustomOffset { hasCustomOffset = true }
-        let wraps = m.hasPhysicalNotch && abs(offset) < 75 && vm.externalNotchOwner == nil
+        let wraps = m.hasPhysicalNotch && abs(offset) < 70 && vm.externalNotchOwner == nil
         if vm.wrapsPhysicalCamera != wraps {
             vm.wrapsPhysicalCamera = wraps
         }
@@ -575,7 +613,7 @@ final class NotchController: NSObject, ObservableObject {
         guard let vm else { return .zero }
         let m = vm.metrics
         let cx = round(vm.anchorX)
-        let w = max(96, vm.cardSize.width)
+        let w = max(72, vm.cardSize.width)
         let h = max(m.notchHeight, vm.cardSize.height)
         if vm.isExpanded {
             return NSRect(
@@ -661,7 +699,7 @@ final class NotchController: NSObject, ObservableObject {
     private func armTopDragIfNeeded() {
         guard let vm, !vm.isEditingText else { return }
         let loc = NSEvent.mouseLocation
-        let topH = max(vm.metrics.notchHeight + 8, 40)
+        let topH = max(vm.metrics.notchHeight + 10, 42)
         let topStrip = NSRect(
             x: hitScreenRect.minX,
             y: vm.metrics.screenFrame.maxY - topH,
@@ -748,7 +786,7 @@ final class NotchController: NSObject, ObservableObject {
         toastWorkItem?.cancel()
         panel?.ignoresMouseEvents = false
         if !vm.isExpanded {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
                 vm.toast = nil
                 vm.isExpanded = true
             }
@@ -764,7 +802,7 @@ final class NotchController: NSObject, ObservableObject {
         vm.isEditingText = false
         panel?.makeFirstResponder(nil)
         panel?.resignKey()
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
             vm.isExpanded = false
             vm.isPickingTask = false
             vm.toast = nil
@@ -793,7 +831,7 @@ final class NotchController: NSObject, ObservableObject {
                     self.expandWorkItem = nil
                     if self.hitScreenRect.contains(NSEvent.mouseLocation) {
                         self.toastWorkItem?.cancel()
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
                             vm.toast = nil
                             vm.isExpanded = true
                         }
@@ -813,7 +851,7 @@ final class NotchController: NSObject, ObservableObject {
                     if !self.hitScreenRect.contains(NSEvent.mouseLocation) && !vm.isEditingText {
                         self.panel?.makeFirstResponder(nil)
                         self.panel?.resignKey()
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
                             vm.isExpanded = false
                             vm.isPickingTask = false
                         }
@@ -839,25 +877,26 @@ final class NotchController: NSObject, ObservableObject {
     }
 }
 
-// MARK: - 灵动岛配色（纯黑底无缝融合摄像头开孔 + 暖白纸墨点缀）
+// MARK: - 灵动岛暗曜石高对比度色彩系统（Apple Live Activity 风格）
 
-private enum NotchPalette {
-    static let bg = Color.black
-    static let cardFill = Color(hex: 0xF5EFE4, alpha: 0.065)
-    static let cardHover = Color(hex: 0xF5EFE4, alpha: 0.11)
-    static let ink = Color(hex: 0xF5EFE4)
-    static let onInk = Color(hex: 0x121110)
-    static let gray = Color(hex: 0x9C9588)
-    static let faint = Color(hex: 0x5E594F)
-    static let line = Color(hex: 0xF5EFE4, alpha: 0.11)
-    static let border = Color(hex: 0xF5EFE4, alpha: 0.13)
-    static let paused = Color(hex: 0xF2B33D)
+private enum IslandPalette {
+    static let floatingTop = Color(hex: 0x17181E)
+    static let floatingBottom = Color(hex: 0x0B0C0F)
+    static let notchBottom = Color(hex: 0x0A0B0E)
+
+    static let ink = Color.white
+    static let secondary = Color.white.opacity(0.54)
+    static let muted = Color.white.opacity(0.35)
+    static let hairline = Color.white.opacity(0.075)
+    static let subtleFill = Color.white.opacity(0.06)
+    static let activeFill = Color.white.opacity(0.13)
+    static let paused = Color(hex: 0xFFCC00)
 
     static func accent(_ p: Phase) -> Color {
         switch p {
-        case .focus: return Color(hex: 0xF06A35)
-        case .shortBreak: return Color(hex: 0x58BE7D)
-        case .longBreak: return Color(hex: 0x7BA3DC)
+        case .focus: return Color(hex: 0xFF622E)
+        case .shortBreak: return Color(hex: 0x32D760)
+        case .longBreak: return Color(hex: 0x5AC8FA)
         }
     }
 }
@@ -876,26 +915,45 @@ private struct NotchIslandContainer: View {
     @State private var quickDraft = ""
     @FocusState private var quickInputFocused: Bool
 
+    private static let pillHeight: CGFloat = 24
+
     private var m: NotchMetrics { vm.metrics }
-    private var accent: Color { NotchPalette.accent(model.phase) }
+    private var accent: Color { IslandPalette.accent(model.phase) }
     private var isPaused: Bool { !model.isRunning && model.hasStarted }
+    private var activeTint: Color { isPaused ? IslandPalette.paused : accent }
 
     private var earRadius: CGFloat {
-        if vm.isExpanded { return 11 }
-        if vm.toast != nil { return 9 }
-        return 7
+        if vm.isExpanded { return 15 }
+        if vm.toast != nil { return 12 }
+        return 8
     }
 
-    private var bottomRadius: CGFloat {
-        if vm.isExpanded { return 22 }
-        if vm.toast != nil { return 18 }
-        return 11
+    private var notchBottomRadius: CGFloat {
+        if vm.isExpanded { return 28 }
+        if vm.toast != nil { return 23 }
+        return 13
+    }
+
+    /// 悬浮模式连续圆角：紧凑态 12pt（配合 24pt 高度即为完美对称胶囊 Capsule），展开态平滑过渡为 26pt 大圆角卡片
+    private var floatingRadius: CGFloat {
+        if vm.isExpanded { return 26 }
+        if vm.toast != nil { return 22 }
+        return Self.pillHeight / 2
+    }
+
+    /// 悬浮模式顶部边距：紧凑态在菜单栏内精确光学垂直居中；包裹物理刘海时贴齐 0pt
+    private var topOffset: CGFloat {
+        guard !vm.wrapsPhysicalCamera else { return 0 }
+        if vm.isExpanded { return 6 }
+        if vm.toast != nil { return 5 }
+        return max(3, round((m.notchHeight - Self.pillHeight) / 2))
     }
 
     var body: some View {
         ZStack(alignment: .top) {
             Color.clear
             islandCard
+                .padding(.top, topOffset)
                 .background(
                     GeometryReader { geo in
                         Color.clear.preference(key: NotchCardSizeKey.self, value: geo.size)
@@ -931,160 +989,190 @@ private struct NotchIslandContainer: View {
         }
     }
 
-    private var islandBorderOpacity: Double {
-        (vm.isExpanded || vm.toast != nil) ? 1.0 : 0.35
-    }
-
-    private var islandShadowOpacity: Double {
-        if vm.isExpanded { return 0.42 }
-        return vm.toast != nil ? 0.3 : 0.14
-    }
-
-    private var islandBorder: some View {
-        let colors: [Color] = [Color.clear, NotchPalette.border.opacity(islandBorderOpacity)]
-        let gradient = LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom)
-        return NotchShape(topEarRadius: earRadius, bottomCornerRadius: bottomRadius)
-            .stroke(gradient, lineWidth: 0.8)
-            .allowsHitTesting(false)
-    }
-
+    @ViewBuilder
     private var islandCard: some View {
-        let shape = NotchShape(topEarRadius: earRadius, bottomCornerRadius: bottomRadius)
-        let shadowRadius: CGFloat = vm.isExpanded ? 18 : 8
-        let shadowY: CGFloat = vm.isExpanded ? 8 : 3
-        return islandInner
-            .background(shape.fill(NotchPalette.bg))
-            .clipShape(shape)
-            .overlay(islandBorder)
-            .shadow(color: Color.black.opacity(islandShadowOpacity), radius: shadowRadius, x: 0, y: shadowY)
+        if vm.wrapsPhysicalCamera {
+            notchWrappedCard
+        } else {
+            floatingCapsuleCard
+        }
     }
 
-    // MARK: 1. 紧凑态（贴合摄像头左右双翼）
+    private var notchWrappedCard: some View {
+        let shape = NotchShape(topEarRadius: earRadius, bottomCornerRadius: notchBottomRadius)
+        let rim = NotchRimShape(topEarRadius: earRadius, bottomCornerRadius: notchBottomRadius)
+        let shadowRadius: CGFloat = vm.isExpanded ? 22 : (vm.toast != nil ? 14 : 6)
+        let shadowY: CGFloat = vm.isExpanded ? 11 : (vm.toast != nil ? 6 : 2)
+        let shadowAlpha: Double = vm.isExpanded ? 0.52 : (vm.toast != nil ? 0.34 : 0.14)
+        let rimAlpha: Double = vm.isExpanded ? 0.15 : (vm.toast != nil ? 0.13 : 0.08)
 
-    private var shortPhaseTitle: String {
-        switch model.phase {
-        case .focus: return "专注"
-        case .shortBreak: return "短休"
-        case .longBreak: return "长休"
-        }
+        return islandInner
+            .background(
+                ZStack {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black, location: 0.45),
+                            .init(color: vm.isExpanded ? IslandPalette.notchBottom : .black, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    if vm.isExpanded {
+                        RadialGradient(
+                            colors: [activeTint.opacity(model.isRunning ? 0.11 : 0.05), .clear],
+                            center: .bottomLeading,
+                            startRadius: 8,
+                            endRadius: 210
+                        )
+                    }
+                }
+            )
+            .clipShape(shape)
+            .overlay(
+                rim.stroke(
+                    LinearGradient(
+                        colors: [.clear, Color.white.opacity(rimAlpha)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.8
+                )
+                .allowsHitTesting(false)
+            )
+            .shadow(color: Color.black.opacity(shadowAlpha), radius: shadowRadius, x: 0, y: shadowY)
+    }
+
+    private var floatingCapsuleCard: some View {
+        let shape = RoundedRectangle(cornerRadius: floatingRadius, style: .continuous)
+        let shadowRadius: CGFloat = vm.isExpanded ? 22 : (vm.toast != nil ? 14 : 5)
+        let shadowY: CGFloat = vm.isExpanded ? 11 : (vm.toast != nil ? 6 : 2.5)
+        let shadowAlpha: Double = vm.isExpanded ? 0.50 : (vm.toast != nil ? 0.38 : 0.28)
+        let topBorderAlpha: Double = vm.isExpanded ? 0.21 : 0.18
+        let bottomBorderAlpha: Double = vm.isExpanded ? 0.07 : 0.06
+
+        return islandInner
+            .background(
+                ZStack {
+                    LinearGradient(
+                        colors: [IslandPalette.floatingTop, IslandPalette.floatingBottom],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    if vm.isExpanded || vm.toast != nil {
+                        RadialGradient(
+                            colors: [activeTint.opacity(model.isRunning ? 0.14 : 0.06), .clear],
+                            center: .topLeading,
+                            startRadius: 4,
+                            endRadius: 190
+                        )
+                    }
+                }
+            )
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(topBorderAlpha), Color.white.opacity(bottomBorderAlpha)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
+                .allowsHitTesting(false)
+            )
+            .shadow(color: Color.black.opacity(shadowAlpha), radius: shadowRadius, x: 0, y: shadowY)
+    }
+
+    // MARK: 1. 紧凑态（居中双翼 / 旁侧悬浮真胶囊）
+
+    private var compactTimeColor: Color {
+        if isPaused { return IslandPalette.paused }
+        if model.isRunning { return IslandPalette.ink }
+        return Color.white.opacity(0.86)
     }
 
     @ViewBuilder
     private var compactContent: some View {
-        let active = model.isRunning || model.hasStarted
         if vm.wrapsPhysicalCamera {
-            let wingW: CGFloat = active ? 76 : 62
+            let wingW: CGFloat = 58
             HStack(spacing: 0) {
-                // 左翼：进度细环 + 阶段状态
                 HStack(spacing: 5) {
-                    if active {
-                        NotchMiniRing(
-                            progress: model.progress,
-                            isPaused: isPaused,
-                            color: isPaused ? NotchPalette.paused : accent,
-                            size: 14.5
-                        )
-                        Text(isPaused ? "暂停" : shortPhaseTitle)
-                            .font(Typo.text(11, .semibold))
-                            .foregroundColor(isPaused ? NotchPalette.paused : NotchPalette.ink.opacity(0.9))
-                            .lineLimit(1)
-                    } else {
-                        Image(systemName: model.phase.symbol)
+                    IslandMiniDial(
+                        progress: model.progress,
+                        isRunning: model.isRunning,
+                        isPaused: isPaused,
+                        color: activeTint,
+                        size: 14.5
+                    )
+                    if isPaused {
+                        Text("暂停")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(accent.opacity(0.9))
-                        if model.stats.completed > 0 {
-                            Text("\(model.stats.completed)")
-                                .font(Typo.display(13))
-                                .monospacedDigit()
-                                .foregroundColor(NotchPalette.gray)
-                        } else {
-                            Text(shortPhaseTitle)
-                                .font(Typo.text(10.5, .medium))
-                                .foregroundColor(NotchPalette.gray)
-                                .lineLimit(1)
-                        }
+                            .foregroundStyle(IslandPalette.paused)
+                            .lineLimit(1)
+                    } else if model.stats.completed > 0 {
+                        Text("\(model.stats.completed)")
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(IslandPalette.secondary)
                     }
                 }
                 .padding(.leading, earRadius + 9)
-                .padding(.trailing, 5)
                 .frame(width: earRadius + wingW, height: m.notchHeight, alignment: .leading)
 
-                // 中间物理摄像头安全避让区
                 Color.clear
                     .frame(width: m.notchWidth, height: m.notchHeight)
 
-                // 右翼：实时倒计时大数字
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
                     Text(model.timeText)
-                        .font(Typo.display(active ? 16.5 : 15))
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(
-                            isPaused
-                                ? NotchPalette.paused
-                                : (active ? NotchPalette.ink : NotchPalette.ink.opacity(0.58))
-                        )
+                        .foregroundStyle(compactTimeColor)
                         .lineLimit(1)
                         .fixedSize()
                         .contentTransition(.numericText(countsDown: true))
                         .animation(.snappy(duration: 0.25), value: model.timeText)
                 }
-                .padding(.leading, 5)
-                .padding(.trailing, earRadius + 10)
+                .padding(.trailing, earRadius + 9)
                 .frame(width: earRadius + wingW, height: m.notchHeight, alignment: .trailing)
             }
             .contentShape(Rectangle())
             .onTapGesture { onExpandImmediate() }
         } else {
-            // 伴生副岛模式（避让 Token Monitor 等刘海应用）或无刘海显示器：顶部贴边紧凑灵动胶囊
+            // 旁侧伴生或无刘海模式：极简高精致度对称悬浮胶囊 [ (◔) 24:59 ]
             HStack(spacing: 6.5) {
-                if active {
-                    NotchMiniRing(
-                        progress: model.progress,
-                        isPaused: isPaused,
-                        color: isPaused ? NotchPalette.paused : accent,
-                        size: 14
-                    )
-                    Text(isPaused ? "暂停" : shortPhaseTitle)
-                        .font(Typo.text(11, .semibold))
-                        .foregroundColor(isPaused ? NotchPalette.paused : NotchPalette.ink.opacity(0.88))
-                        .lineLimit(1)
-                } else {
-                    Image(systemName: model.phase.symbol)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(accent)
-                    if model.stats.completed > 0 {
-                        Text("\(model.stats.completed)")
-                            .font(Typo.display(12.5))
-                            .monospacedDigit()
-                            .foregroundColor(NotchPalette.gray)
-                    }
-                }
+                IslandMiniDial(
+                    progress: model.progress,
+                    isRunning: model.isRunning,
+                    isPaused: isPaused,
+                    color: activeTint,
+                    size: 14
+                )
                 Text(model.timeText)
-                    .font(Typo.display(active ? 16 : 15))
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundColor(
-                        isPaused
-                            ? NotchPalette.paused
-                            : (active ? NotchPalette.ink : NotchPalette.ink.opacity(0.65))
-                    )
+                    .foregroundStyle(compactTimeColor)
                     .lineLimit(1)
                     .fixedSize()
                     .contentTransition(.numericText(countsDown: true))
                     .animation(.snappy(duration: 0.25), value: model.timeText)
             }
-            .padding(.horizontal, earRadius + 11)
-            .frame(height: m.notchHeight)
-            .contentShape(Rectangle())
+            .padding(.leading, 8.5)
+            .padding(.trailing, 10)
+            .frame(height: Self.pillHeight)
+            .contentShape(Capsule())
             .onTapGesture { onExpandImmediate() }
         }
     }
 
-    // MARK: 2. 灵动弹窗提示态（完成番茄 / 打断确认 / 收起引导）
+    // MARK: 2. 灵动轻弹窗态（完成番茄 / 打断确认 / 收起引导）
 
     private func toastContent(_ toast: NotchToast) -> some View {
-        let totalW: CGFloat = vm.wrapsPhysicalCamera ? max(360, m.notchWidth + 190) : 336
-        let toastAccent = NotchPalette.accent(toast.phase)
+        let totalW: CGFloat = vm.wrapsPhysicalCamera ? max(360, m.notchWidth + 188) : 316
+        let toastAccent = IslandPalette.accent(toast.phase)
+        let hPad: CGFloat = vm.wrapsPhysicalCamera ? (earRadius + 12) : 14
+
         return VStack(spacing: 0) {
             if vm.wrapsPhysicalCamera {
                 let sideW = (totalW - m.notchWidth) / 2
@@ -1092,10 +1180,10 @@ private struct NotchIslandContainer: View {
                     HStack(spacing: 5) {
                         Circle()
                             .fill(toastAccent)
-                            .frame(width: 6.5, height: 6.5)
+                            .frame(width: 6, height: 6)
                         Text("番茄钟")
-                            .font(Typo.text(11, .semibold))
-                            .foregroundColor(NotchPalette.gray)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(IslandPalette.secondary)
                     }
                     .padding(.leading, earRadius + 10)
                     .frame(width: sideW, height: m.notchHeight, alignment: .leading)
@@ -1105,32 +1193,33 @@ private struct NotchIslandContainer: View {
                     HStack {
                         Spacer(minLength: 0)
                         Text(model.timeText)
-                            .font(Typo.display(15.5))
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundColor(NotchPalette.ink)
+                            .foregroundStyle(IslandPalette.ink)
                     }
                     .padding(.trailing, earRadius + 10)
                     .frame(width: sideW, height: m.notchHeight, alignment: .trailing)
                 }
-            } else {
-                Color.clear.frame(height: 6)
             }
 
-            HStack(spacing: 10) {
-                Image(systemName: toast.phase.symbol)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(toastAccent)
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(toastAccent.opacity(0.16)))
+            HStack(spacing: 11) {
+                ZStack {
+                    Circle()
+                        .fill(toastAccent.opacity(0.18))
+                    Image(systemName: toast.phase.symbol)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(toastAccent)
+                }
+                .frame(width: 32, height: 32)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(toast.title)
-                        .font(Typo.text(12.5, .semibold))
-                        .foregroundColor(NotchPalette.ink)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(IslandPalette.ink)
                         .lineLimit(1)
                     Text(toast.subtitle)
-                        .font(Typo.text(11, .regular))
-                        .foregroundColor(NotchPalette.gray)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(IslandPalette.secondary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
@@ -1144,331 +1233,275 @@ private struct NotchIslandContainer: View {
                             Image(systemName: "play.fill")
                                 .font(.system(size: 9, weight: .bold))
                             Text("开始")
-                                .font(Typo.text(11.5, .semibold))
+                                .font(.system(size: 11.5, weight: .semibold))
                         }
-                        .foregroundColor(NotchPalette.onInk)
-                        .padding(.horizontal, 11)
-                        .frame(height: 26)
-                        .background(Capsule().fill(NotchPalette.ink))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 12)
+                        .frame(height: 27)
+                        .background(Capsule().fill(toastAccent))
                     }
                     .buttonStyle(PressStyle())
                 }
             }
-            .padding(.horizontal, earRadius + 12)
-            .padding(.top, 6)
-            .padding(.bottom, 12)
+            .padding(.horizontal, hPad)
+            .padding(.top, vm.wrapsPhysicalCamera ? 6 : 11)
+            .padding(.bottom, 11)
         }
         .frame(width: totalW)
         .contentShape(Rectangle())
         .onTapGesture { onExpandImmediate() }
     }
 
-    // MARK: 3. 悬停展开控制舱
+    // MARK: 3. 悬停展开控制舱（Apple Live Activity 极简分层布局）
 
     private var expandedContent: some View {
-        let totalW: CGFloat = vm.wrapsPhysicalCamera ? max(408, m.notchWidth + 228) : 356
+        let totalW: CGFloat = vm.wrapsPhysicalCamera ? max(388, m.notchWidth + 208) : 344
         let sideW = vm.wrapsPhysicalCamera ? (totalW - m.notchWidth) / 2 : 0
-        return VStack(alignment: .leading, spacing: 10) {
-            // 第一行：顶部状态栏（阶段切换 + 今日番茄数 + 位置换侧 + 唤起主窗）
+        let hInset: CGFloat = vm.wrapsPhysicalCamera ? (earRadius + 14) : 17
+
+        return VStack(alignment: .leading, spacing: 0) {
+            // 第一层：轻量化顶栏（无框幽灵图标 + 一体式阶段胶囊，居中刘海模式下自然避开摄像头宽度）
             if vm.wrapsPhysicalCamera {
                 HStack(spacing: 0) {
-                    phaseStrip
-                        .padding(.leading, earRadius + 8)
+                    todayCountBadge(showLabel: true)
+                        .padding(.leading, earRadius + 9)
                         .frame(width: sideW, height: m.notchHeight, alignment: .leading)
 
                     Color.clear.frame(width: m.notchWidth, height: m.notchHeight)
 
-                    headerRightActions
+                    windowActionCluster
                         .padding(.trailing, earRadius + 8)
                         .frame(width: sideW, height: m.notchHeight, alignment: .trailing)
                 }
-            } else {
+
                 HStack {
-                    phaseStrip
-                    Spacer()
-                    headerRightActions
+                    phaseSegmentedPill
+                    Spacer(minLength: 6)
+                    streakDots
                 }
-                .padding(.horizontal, earRadius + 12)
-                .frame(height: max(30, m.notchHeight))
+                .padding(.horizontal, hInset)
+                .padding(.top, 6)
+                .padding(.bottom, 2)
+            } else {
+                HStack(spacing: 8) {
+                    phaseSegmentedPill
+                    Spacer(minLength: 4)
+                    headerRightCluster
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 2)
             }
 
-            // 第二行：大号倒计时 + 状态预计时间 + 核心控制按钮
+            // 第二层：视觉核心区（左：微状态与大号圆润倒计时；右：重置 + 环形进度播放主钮 + 跳过）
             HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 7) {
+                        statusLabel
+                        if !vm.wrapsPhysicalCamera {
+                            streakDots
+                        }
+                    }
                     Text(model.timeText)
-                        .font(Typo.display(42))
+                        .font(.system(size: 40, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(NotchPalette.ink)
+                        .tracking(-0.8)
+                        .foregroundStyle(isPaused ? IslandPalette.paused : IslandPalette.ink)
                         .lineLimit(1)
                         .fixedSize()
                         .contentTransition(.numericText(countsDown: true))
                         .animation(.snappy(duration: 0.25), value: model.timeText)
+                }
 
-                    HStack(spacing: 7) {
-                        statusBadge
-                        streakDots
+                Spacer(minLength: 4)
+
+                HStack(spacing: 5) {
+                    IslandGhostIconButton(
+                        icon: "arrow.counterclockwise",
+                        size: 30,
+                        iconSize: 12,
+                        help: "重置本段（⌘R）"
+                    ) {
+                        model.reset()
+                    }
+
+                    IslandHeroDialButton(
+                        progress: model.progress,
+                        isRunning: model.isRunning,
+                        isPaused: isPaused,
+                        color: activeTint
+                    ) {
+                        model.toggle()
+                    }
+
+                    IslandGhostIconButton(
+                        icon: "forward.end",
+                        size: 30,
+                        iconSize: 12,
+                        help: model.phase == .focus ? "放弃本番茄（中途跳过记为作废）" : "结束休息"
+                    ) {
+                        model.skip()
                     }
                 }
-                Spacer(minLength: 4)
-                controlButtons
             }
-            .padding(.horizontal, earRadius + 14)
+            .padding(.horizontal, hInset)
+            .padding(.top, vm.wrapsPhysicalCamera ? 8 : 10)
+            .padding(.bottom, 12)
 
-            // 第三行：分段细进度条
-            NotchProgressBar(progress: model.progress, accent: isPaused ? NotchPalette.paused : accent)
-                .padding(.horizontal, earRadius + 14)
+            // 发丝级柔光分割线
+            Rectangle()
+                .fill(IslandPalette.hairline)
+                .frame(height: 0.75)
+                .padding(.horizontal, hInset - 2)
 
-            // 第四行：当前任务（完成 / 切换 / 快速添加）+ 内外打断，或休息建议
+            // 第三层：无框任务与打断底栏 / 休息提示
             if model.phase == .focus {
-                focusBottomArea
-                    .padding(.horizontal, earRadius + 12)
-                    .padding(.bottom, 12)
+                focusFooter(hInset: hInset)
             } else {
-                breakBottomArea
-                    .padding(.horizontal, earRadius + 14)
-                    .padding(.bottom, 13)
+                breakFooter(hInset: hInset)
             }
         }
         .frame(width: totalW)
     }
 
-    private var phaseStrip: some View {
-        HStack(spacing: 2) {
+    private var phaseSegmentedPill: some View {
+        HStack(spacing: 1) {
             ForEach([(Phase.focus, "专注"), (.shortBreak, "短休"), (.longBreak, "长休")], id: \.0) { item in
-                let selected = model.phase == item.0
-                Button {
+                IslandPhaseTab(
+                    title: item.1,
+                    isSelected: model.phase == item.0,
+                    dotColor: IslandPalette.accent(item.0)
+                ) {
                     model.select(item.0)
-                } label: {
-                    Text(item.1)
-                        .font(Typo.text(10.5, selected ? .semibold : .medium))
-                        .foregroundColor(selected ? NotchPalette.ink : NotchPalette.gray)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule()
-                                .fill(selected ? NotchPalette.cardHover : Color.clear)
-                        )
-                        .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
             }
         }
+        .padding(2)
+        .background(Capsule().fill(IslandPalette.subtleFill))
     }
 
     private var positionHelpText: String {
         if let app = vm.externalNotchOwner {
-            return "已自动避让 \(app) · 点击切换刘海左/右侧（也可按住顶部横向拖动微调）"
+            return "已自动避让 \(app) · 点击切换刘海左/右侧（也可按住胶囊横向拖动）"
         }
-        return "切换灵动岛位置：居中摄像头 / 刘海右侧 / 刘海左侧（也可按住顶部横向拖动）"
+        return "切换灵动岛位置：居中 / 刘海右侧 / 刘海左侧（也可按住顶部横向拖动）"
     }
 
-    private var headerRightActions: some View {
-        HStack(spacing: 5) {
+    private func todayCountBadge(showLabel: Bool) -> some View {
+        HStack(spacing: 4.5) {
+            Circle()
+                .fill(IslandPalette.accent(.focus))
+                .frame(width: 5.5, height: 5.5)
+            Text(showLabel ? "今日 \(model.stats.completed)" : "\(model.stats.completed)")
+                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(Color.white.opacity(0.76))
+        }
+        .padding(.horizontal, showLabel ? 2 : 6)
+        .frame(height: 22)
+        .help("今日已完成 \(model.stats.completed) 个番茄")
+    }
+
+    private var windowActionCluster: some View {
+        HStack(spacing: 3) {
             Spacer(minLength: 0)
-            HStack(spacing: 3) {
-                Circle()
-                    .fill(NotchPalette.accent(.focus))
-                    .frame(width: 6, height: 6)
-                Text("\(model.stats.completed)")
-                    .font(Typo.display(13))
-                    .monospacedDigit()
-                    .foregroundColor(NotchPalette.ink)
-            }
-            .padding(.horizontal, 6.5)
-            .frame(height: 21)
-            .background(Capsule().fill(NotchPalette.cardFill))
-            .help("今日已完成 \(model.stats.completed) 个番茄")
+            IslandGhostIconButton(
+                icon: "arrow.left.arrow.right",
+                size: 24,
+                iconSize: 10.5,
+                help: positionHelpText,
+                action: onCyclePosition
+            )
 
-            Button {
-                onCyclePosition()
-            } label: {
-                Image(systemName: "arrow.left.arrow.right")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundColor(NotchPalette.ink)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(NotchPalette.cardFill))
-                    .overlay(Circle().strokeBorder(NotchPalette.line, lineWidth: 1))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(PressStyle())
-            .help(positionHelpText)
-
-            Button {
+            IslandGhostIconButton(
+                icon: "arrow.up.left.and.arrow.down.right",
+                size: 24,
+                iconSize: 10.5,
+                help: "打开番茄钟主窗口（⌥⌘D）"
+            ) {
                 wm.showMainWindow()
                 onCollapseImmediate()
-            } label: {
-                Image(systemName: "macwindow")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundColor(NotchPalette.ink)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(NotchPalette.cardFill))
-                    .overlay(Circle().strokeBorder(NotchPalette.line, lineWidth: 1))
-                    .contentShape(Circle())
             }
-            .buttonStyle(PressStyle())
-            .help("打开番茄钟主窗口（⌥⌘D）")
+        }
+    }
+
+    private var headerRightCluster: some View {
+        HStack(spacing: 3) {
+            Spacer(minLength: 0)
+            todayCountBadge(showLabel: false)
+            windowActionCluster
         }
     }
 
     @ViewBuilder
-    private var statusBadge: some View {
+    private var statusLabel: some View {
         if model.isRunning {
-            HStack(spacing: 3) {
-                Image(systemName: "arrow.down.right")
-                    .font(.system(size: 9.5, weight: .bold))
+            HStack(spacing: 4.5) {
+                Circle()
+                    .fill(accent)
+                    .frame(width: 5.5, height: 5.5)
                 Text("\(Fmt.hm.string(from: model.projectedEnd)) 结束")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(accent)
             }
-            .font(Typo.text(11, .medium))
-            .foregroundColor(accent)
         } else if model.hasStarted {
             Text("已暂停")
-                .font(Typo.text(11, .semibold))
-                .foregroundColor(NotchPalette.paused)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(IslandPalette.paused)
         } else {
             Text(model.phase == .focus ? "第 \(model.stats.completed + 1) 个番茄" : "准备\(model.phase.title)")
-                .font(Typo.text(11, .medium))
-                .foregroundColor(NotchPalette.gray)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(IslandPalette.secondary)
         }
     }
 
     private var streakDots: some View {
-        HStack(spacing: 3.5) {
+        HStack(spacing: 4) {
             ForEach(0..<model.longEvery, id: \.self) { i in
-                Capsule()
-                    .fill(i < model.streak ? NotchPalette.ink : NotchPalette.ink.opacity(0.18))
-                    .frame(width: 9, height: 2.5)
+                Circle()
+                    .fill(i < model.streak ? accent : Color.white.opacity(0.16))
+                    .frame(width: 5, height: 5)
             }
         }
         .help("每 \(model.longEvery) 个番茄后长休息")
     }
 
-    private var controlButtons: some View {
-        let primaryTitle = model.isRunning ? "暂停" : (model.hasStarted ? "继续" : "开始")
-        return HStack(spacing: 7) {
-            notchCircleButton(icon: "arrow.counterclockwise", help: "重置本段（⌘R）") {
-                model.reset()
-            }
+    // MARK: 专注阶段底栏：任务完成 / 切换 / 快速新建 & 极简打断胶囊
 
-            Button {
-                model.toggle()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: model.isRunning ? "pause.fill" : "play.fill")
-                        .font(.system(size: 10.5, weight: .bold))
-                    Text(primaryTitle)
-                        .font(Typo.text(12.5, .semibold))
-                }
-                .foregroundColor(NotchPalette.onInk)
-                .padding(.horizontal, 14)
-                .frame(height: 32)
-                .background(Capsule().fill(NotchPalette.ink))
-                .contentShape(Capsule())
-            }
-            .buttonStyle(PressStyle())
-            .help("开始 / 暂停（空格）")
-
-            notchCircleButton(
-                icon: "forward.end",
-                help: model.phase == .focus ? "放弃本番茄（中途跳过记为作废）" : "结束休息"
-            ) {
-                model.skip()
-            }
-        }
-    }
-
-    private func notchCircleButton(icon: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(NotchPalette.ink)
-                .frame(width: 30, height: 30)
-                .background(Circle().fill(NotchPalette.cardFill))
-                .overlay(Circle().strokeBorder(NotchPalette.line, lineWidth: 1))
-                .contentShape(Circle())
-        }
-        .buttonStyle(PressStyle())
-        .help(help)
-    }
-
-    // MARK: 专注阶段底部：任务切换 & 内外打断
-
-    private var focusBottomArea: some View {
+    private func focusFooter(hInset: CGFloat) -> some View {
         let unfinished = model.sortedTasks.filter { !$0.finished }
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 5) {
                 if let cur = model.currentTask, !cur.finished {
-                    Button {
+                    IslandCheckButton(accent: accent) {
                         model.toggleFinished(cur.id)
-                    } label: {
-                        Circle()
-                            .strokeBorder(NotchPalette.ink.opacity(0.65), lineWidth: 1.2)
-                            .frame(width: 18, height: 18)
-                            .overlay(
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 8.5, weight: .bold))
-                                    .foregroundColor(NotchPalette.gray.opacity(0.7))
-                            )
-                            .contentShape(Circle())
                     }
-                    .buttonStyle(PressStyle())
-                    .help("将当前任务标记为已完成")
                 }
 
-                Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                IslandTaskSelectorButton(
+                    currentTask: model.currentTask,
+                    hasUnfinished: !unfinished.isEmpty,
+                    isExpanded: vm.isPickingTask,
+                    accent: accent
+                ) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
                         vm.isPickingTask.toggle()
                     }
-                } label: {
-                    HStack(spacing: 5) {
-                        if let cur = model.currentTask {
-                            if cur.isTop3 {
-                                Image(systemName: "star.fill")
-                                    .font(.system(size: 8.5))
-                                    .foregroundColor(accent)
-                            }
-                            Text(cur.title)
-                                .font(Typo.text(12, .medium))
-                                .foregroundColor(NotchPalette.ink)
-                                .lineLimit(1)
-                            Spacer(minLength: 2)
-                            Text("\(cur.done)/\(cur.estimate)")
-                                .font(Typo.display(12.5))
-                                .monospacedDigit()
-                                .foregroundColor(NotchPalette.gray)
-                        } else {
-                            Image(systemName: "plus.circle")
-                                .font(.system(size: 11))
-                                .foregroundColor(NotchPalette.gray)
-                            Text(unfinished.isEmpty ? "添加今日待办…" : "选择当前专注任务…")
-                                .font(Typo.text(12, .medium))
-                                .foregroundColor(NotchPalette.gray)
-                                .lineLimit(1)
-                            Spacer(minLength: 2)
-                        }
-                        Image(systemName: vm.isPickingTask ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundColor(NotchPalette.gray)
-                    }
-                    .padding(.horizontal, 9)
-                    .frame(height: 26)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(NotchPalette.cardFill))
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .help("点击切换任务或快速新建任务")
 
-                notchInterruptChip(
-                    mark: "-",
+                IslandInterruptPill(
                     label: "内",
                     count: model.sessionInternal,
+                    accent: accent,
                     help: "记录内部打断（快捷键 -）",
                     onLog: { model.logInterruption(internal: true) },
                     onUndo: { _ = model.undoInterruption(internal: true) }
                 )
-                notchInterruptChip(
-                    mark: "=",
+
+                IslandInterruptPill(
                     label: "外",
                     count: model.sessionExternal,
+                    accent: accent,
                     help: "记录外部打断（快捷键 =）",
                     onLog: { model.logInterruption(internal: false) },
                     onUndo: { _ = model.undoInterruption(internal: false) }
@@ -1480,63 +1513,32 @@ private struct NotchIslandContainer: View {
                     if !unfinished.isEmpty {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 2) {
-                                ForEach(Array(unfinished.prefix(6).enumerated()), id: \.element.id) { idx, task in
-                                    let isCur = task.id == model.currentTaskID
-                                    Button {
+                                ForEach(unfinished.prefix(6)) { task in
+                                    IslandTaskRow(
+                                        task: task,
+                                        isCurrent: task.id == model.currentTaskID,
+                                        accent: accent
+                                    ) {
                                         model.selectTask(task.id)
-                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
                                             vm.isPickingTask = false
                                         }
-                                    } label: {
-                                        HStack(spacing: 6) {
-                                            Text("\(idx + 1)")
-                                                .font(Typo.display(12))
-                                                .foregroundColor(isCur ? accent : NotchPalette.gray)
-                                                .frame(width: 14)
-                                            if task.isTop3 {
-                                                Image(systemName: "star.fill")
-                                                    .font(.system(size: 8))
-                                                    .foregroundColor(accent)
-                                            }
-                                            Text(task.title)
-                                                .font(Typo.text(11.5, isCur ? .semibold : .regular))
-                                                .foregroundColor(NotchPalette.ink)
-                                                .lineLimit(1)
-                                            Spacer(minLength: 4)
-                                            if let p = task.priority {
-                                                Text("P\(p)")
-                                                    .font(Typo.display(10.5))
-                                                    .foregroundColor(p <= 1 ? accent : NotchPalette.gray)
-                                            }
-                                            Text("\(task.done)/\(task.estimate)")
-                                                .font(Typo.display(12))
-                                                .monospacedDigit()
-                                                .foregroundColor(NotchPalette.gray)
-                                        }
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 5)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .fill(isCur ? NotchPalette.cardHover : Color.clear)
-                                        )
-                                        .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
                                 }
                             }
                         }
-                        .frame(maxHeight: min(CGFloat(unfinished.prefix(6).count) * 26 + 4, 134))
+                        .frame(maxHeight: min(CGFloat(unfinished.prefix(6).count) * 28 + 2, 142))
                         .scrollIndicators(.never)
                     }
 
                     HStack(spacing: 6) {
                         Image(systemName: "plus")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(NotchPalette.gray)
-                        TextField("快速添加：写周报 ×2 P1 @明天", text: $quickDraft)
+                            .foregroundStyle(IslandPalette.secondary)
+                        TextField("新建待办：写周报 ×2 P1 @明天", text: $quickDraft)
                             .textFieldStyle(.plain)
-                            .font(Typo.text(11.5))
-                            .foregroundColor(NotchPalette.ink)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(IslandPalette.ink)
                             .focused($quickInputFocused)
                             .onSubmit {
                                 let trimmed = quickDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1546,109 +1548,99 @@ private struct NotchIslandContainer: View {
                                 }
                                 quickDraft = ""
                                 quickInputFocused = false
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
                                     vm.isPickingTask = false
                                 }
                             }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(NotchPalette.cardFill))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.white.opacity(0.055))
+                    )
                     .contentShape(Rectangle())
                     .onTapGesture {
                         onFocusQuickInput()
                         quickInputFocused = true
                     }
                 }
-                .padding(.top, 2)
+                .padding(5)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.white.opacity(0.04))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(IslandPalette.hairline, lineWidth: 0.75)
+                )
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .padding(.horizontal, hInset - 3)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
     }
 
-    private func notchInterruptChip(
-        mark: String,
-        label: String,
-        count: Int,
-        help: String,
-        onLog: @escaping () -> Void,
-        onUndo: @escaping () -> Void
-    ) -> some View {
-        HStack(spacing: 0) {
-            Button(action: onLog) {
-                HStack(spacing: 3) {
-                    Text(mark)
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    Text(label)
-                        .font(Typo.text(11, .medium))
-                }
-                .foregroundColor(NotchPalette.ink)
-                .padding(.leading, 7)
-                .padding(.trailing, count > 0 ? 4 : 7)
-                .frame(height: 26)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(PressStyle())
-            .help(help)
-
-            if count > 0 {
-                Button(action: onUndo) {
-                    Text("\(count)")
-                        .font(Typo.display(12))
-                        .monospacedDigit()
-                        .foregroundColor(accent)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill(accent.opacity(0.18)))
-                        .padding(.trailing, 4)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PressStyle())
-                .help("点击撤销 1 次误记打断")
-            }
-        }
-        .background(Capsule().fill(NotchPalette.cardFill))
-        .overlay(Capsule().strokeBorder(NotchPalette.line, lineWidth: 1))
-    }
-
-    private var breakBottomArea: some View {
+    private func breakFooter(hInset: CGFloat) -> some View {
         HStack(spacing: 8) {
             Image(systemName: model.phase.symbol)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(accent)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(accent)
             Text(model.breakTip)
-                .font(Typo.serif(13.5))
-                .foregroundColor(NotchPalette.ink.opacity(0.9))
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(Color.white.opacity(0.76))
                 .lineLimit(1)
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+            if let cur = model.currentTask, !cur.finished {
+                Text(cur.title)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(IslandPalette.muted)
+                    .lineLimit(1)
+                    .frame(maxWidth: 105, alignment: .trailing)
+            }
         }
+        .padding(.horizontal, hInset)
+        .padding(.top, 9)
+        .padding(.bottom, 12)
     }
 }
 
-// MARK: - 灵动岛内嵌小组件
+// MARK: - 灵动岛精致交互子组件
 
-private struct NotchMiniRing: View {
+/// 紧凑态 14pt 实时进度环（运行中为发光圆弧，暂停为琥珀双竖线，未开始为柔光播放徽章）
+private struct IslandMiniDial: View {
     let progress: Double
+    let isRunning: Bool
     let isPaused: Bool
     let color: Color
     let size: CGFloat
 
     var body: some View {
         ZStack {
-            Circle()
-                .stroke(Color.white.opacity(0.2), lineWidth: 2.1)
-            Circle()
-                .trim(from: 0, to: max(0.04, min(1, progress)))
-                .stroke(color, style: StrokeStyle(lineWidth: 2.1, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            if isPaused {
-                Image(systemName: "pause.fill")
-                    .font(.system(size: size * 0.42, weight: .black))
-                    .foregroundColor(color)
+            if isRunning || isPaused {
+                Circle()
+                    .stroke(color.opacity(0.24), lineWidth: 2.0)
+                Circle()
+                    .trim(from: 0, to: max(0.05, min(1, progress)))
+                    .stroke(color, style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                if isPaused {
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: size * 0.42, weight: .black))
+                        .foregroundStyle(color)
+                } else {
+                    Circle()
+                        .fill(color)
+                        .frame(width: size * 0.27, height: size * 0.27)
+                }
             } else {
                 Circle()
-                    .fill(color)
-                    .frame(width: size * 0.28, height: size * 0.28)
+                    .fill(color.opacity(0.22))
+                Image(systemName: "play.fill")
+                    .font(.system(size: size * 0.44, weight: .bold))
+                    .foregroundStyle(color)
+                    .offset(x: 0.6)
             }
         }
         .frame(width: size, height: size)
@@ -1656,27 +1648,314 @@ private struct NotchMiniRing: View {
     }
 }
 
-private struct NotchProgressBar: View {
+/// 展开态核心 46pt 环形进度主控按钮（仿 iOS 时钟实时活动：外圈实时进度环 + 内核开始/暂停）
+private struct IslandHeroDialButton: View {
     let progress: Double
-    let accent: Color
+    let isRunning: Bool
+    let isPaused: Bool
+    let color: Color
+    let action: () -> Void
+    @State private var hover = false
 
     var body: some View {
-        GeometryReader { g in
-            let w = g.size.width
-            let p = min(1, max(0, progress))
-            let gap: CGFloat = p > 0.005 && p < 0.995 ? 3 : 0
-            let done = max(0, w * p - gap / 2)
-            HStack(spacing: gap) {
-                if done > 0 {
-                    Capsule()
-                        .fill(accent)
-                        .frame(width: done)
+        let clamped = min(1, max(0, progress))
+        let showArc = isRunning || isPaused || clamped > 0.005
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .stroke(Color.white.opacity(0.11), lineWidth: 2.8)
+                if showArc {
+                    Circle()
+                        .trim(from: 0, to: max(0.03, clamped))
+                        .stroke(color, style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
                 }
+                Circle()
+                    .fill(isRunning ? color.opacity(hover ? 0.28 : 0.20) : color)
+                    .frame(width: 35, height: 35)
+                    .shadow(color: isRunning ? .clear : color.opacity(0.32), radius: 7, x: 0, y: 2)
+
+                Image(systemName: isRunning ? "pause.fill" : "play.fill")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(
+                        isRunning
+                            ? color
+                            : (isPaused ? Color(hex: 0x111215) : Color.white)
+                    )
+                    .offset(x: isRunning ? 0 : 1)
+            }
+            .frame(width: 46, height: 46)
+            .scaleEffect(hover ? 1.04 : 1.0)
+            .contentShape(Circle())
+        }
+        .buttonStyle(PressStyle())
+        .animation(.easeOut(duration: 0.15), value: hover)
+        .animation(.linear(duration: 0.2), value: progress)
+        .onHover { hover = $0 }
+        .help("开始 / 暂停（空格）")
+    }
+}
+
+/// 极简无框幽灵图标按钮（常态纯净无圆圈噪音，悬停浮现柔光底圆）
+private struct IslandGhostIconButton: View {
+    let icon: String
+    let size: CGFloat
+    let iconSize: CGFloat
+    let help: String
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(hover ? 0.95 : 0.52))
+                .frame(width: size, height: size)
+                .background(
+                    Circle()
+                        .fill(Color.white.opacity(hover ? 0.11 : 0))
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressStyle())
+        .animation(.easeOut(duration: 0.14), value: hover)
+        .onHover { hover = $0 }
+        .help(help)
+    }
+}
+
+/// 一体式阶段切换标签
+private struct IslandPhaseTab: View {
+    let title: String
+    let isSelected: Bool
+    let dotColor: Color
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if isSelected {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 5, height: 5)
+                }
+                Text(title)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(
+                        isSelected
+                            ? IslandPalette.ink
+                            : Color.white.opacity(hover ? 0.80 : 0.46)
+                    )
+            }
+            .padding(.horizontal, 7.5)
+            .padding(.vertical, 3.5)
+            .background(
                 Capsule()
-                    .fill(Color.white.opacity(0.18))
+                    .fill(isSelected ? IslandPalette.activeFill : Color.clear)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .animation(.easeOut(duration: 0.14), value: hover)
+        .onHover { hover = $0 }
+    }
+}
+
+/// 当前任务完成勾选圆钮（悬停高亮预览对勾）
+private struct IslandCheckButton: View {
+    let accent: Color
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .fill(hover ? accent.opacity(0.18) : Color.clear)
+                Circle()
+                    .strokeBorder(hover ? accent : Color.white.opacity(0.38), lineWidth: 1.35)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(hover ? accent : Color.white.opacity(0.35))
+                    .opacity(hover ? 1 : 0.55)
+            }
+            .frame(width: 18, height: 18)
+            .contentShape(Circle())
+        }
+        .buttonStyle(PressStyle())
+        .animation(.easeOut(duration: 0.14), value: hover)
+        .onHover { hover = $0 }
+        .help("将当前任务标记为已完成")
+    }
+}
+
+/// 底栏无框任务切换按钮（常态融入面板无多余灰框，悬停平滑浮现胶囊底色）
+private struct IslandTaskSelectorButton: View {
+    let currentTask: TaskItem?
+    let hasUnfinished: Bool
+    let isExpanded: Bool
+    let accent: Color
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5.5) {
+                if let cur = currentTask {
+                    if cur.isTop3 {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 8.5))
+                            .foregroundStyle(accent)
+                    }
+                    Text(cur.title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    Text("\(cur.done)/\(cur.estimate)")
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(IslandPalette.muted)
+                } else {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(accent.opacity(0.88))
+                    Text(hasUnfinished ? "选择专注任务…" : "新建今日待办…")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(IslandPalette.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                }
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(IslandPalette.muted)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.white.opacity((hover || isExpanded) ? 0.08 : 0))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .animation(.easeOut(duration: 0.14), value: hover)
+        .onHover { hover = $0 }
+        .help("点击切换任务或快速新建待办")
+    }
+}
+
+/// 极简内外打断微胶囊（0 次时静默收敛不抢视线；有记录时点亮强调色，点击数字可撤销）
+private struct IslandInterruptPill: View {
+    let label: String
+    let count: Int
+    let accent: Color
+    let help: String
+    let onLog: () -> Void
+    let onUndo: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: onLog) {
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(
+                        count > 0
+                            ? IslandPalette.ink
+                            : Color.white.opacity(hover ? 0.90 : 0.48)
+                    )
+                    .padding(.leading, 7.5)
+                    .padding(.trailing, count > 0 ? 3.5 : 7.5)
+                    .frame(height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle())
+            .help(help)
+
+            if count > 0 {
+                Button(action: onUndo) {
+                    Text("\(count)")
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(accent.opacity(0.20)))
+                        .padding(.trailing, 3.5)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle())
+                .help("点击数字撤销 1 次误记打断")
             }
         }
-        .frame(height: 3)
-        .animation(.linear(duration: 0.2), value: progress)
+        .background(
+            Capsule()
+                .fill(
+                    count > 0
+                        ? accent.opacity(0.12)
+                        : Color.white.opacity(hover ? 0.10 : 0.055)
+                )
+        )
+        .animation(.easeOut(duration: 0.14), value: hover)
+        .onHover { hover = $0 }
+    }
+}
+
+/// 展开任务抽屉内的单行任务项
+private struct IslandTaskRow: View {
+    let task: TaskItem
+    let isCurrent: Bool
+    let accent: Color
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6.5) {
+                Circle()
+                    .fill(isCurrent ? accent : Color.white.opacity(0.22))
+                    .frame(width: 5.5, height: 5.5)
+
+                if task.isTop3 {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 8))
+                        .foregroundStyle(accent)
+                }
+
+                Text(task.title)
+                    .font(.system(size: 11.5, weight: isCurrent ? .semibold : .regular))
+                    .foregroundStyle(isCurrent ? IslandPalette.ink : Color.white.opacity(0.84))
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if let p = task.priority {
+                    Text("P\(p)")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(p <= 1 ? accent : IslandPalette.secondary)
+                }
+
+                Text("\(task.done)/\(task.estimate)")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(IslandPalette.muted)
+            }
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 5.5)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        isCurrent
+                            ? Color.white.opacity(0.11)
+                            : Color.white.opacity(hover ? 0.065 : 0)
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .animation(.easeOut(duration: 0.12), value: hover)
+        .onHover { hover = $0 }
     }
 }

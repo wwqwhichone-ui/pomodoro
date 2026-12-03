@@ -3,7 +3,17 @@ import SwiftUI
 import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        let d = UserDefaults.standard
+        return !d.bool(forKey: Key.notch) && !d.bool(forKey: Key.menuBar)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !(WindowManager.shared.window?.isVisible ?? false) {
+            WindowManager.shared.showMainWindow()
+        }
+        return true
+    }
 }
 
 struct PomodoroApp: App {
@@ -32,6 +42,11 @@ struct PomodoroApp: App {
                 Button("记录外部打断（=）") { model.logInterruption(internal: false) }
             }
             CommandGroup(after: .windowArrangement) {
+                Divider()
+                Button("收起到刘海灵动岛 / 显示主窗口") { wm.toggleDockToNotch() }
+                    .keyboardShortcut("d", modifiers: [.command, .option])
+                Button("关闭 / 收起主窗口") { wm.closeOrDockMainWindow() }
+                    .keyboardShortcut("w", modifiers: .command)
                 Divider()
                 Button("发送到 iPad 并全屏") { wm.sendToIPad() }
                     .keyboardShortcut("i", modifiers: [.command, .option])

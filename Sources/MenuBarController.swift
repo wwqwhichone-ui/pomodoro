@@ -42,10 +42,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func refresh() {
+    func refresh() {
         guard let item = statusItem, let button = item.button, let model else { return }
         let symbol = (!model.isRunning && model.hasStarted) ? "pause.circle" : model.phase.symbol
-        let text = (model.isRunning || model.hasStarted) ? " \(model.timeText)" : ""
+        let notchOn = UserDefaults.standard.bool(forKey: Key.notch)
+        let text = (!notchOn && (model.isRunning || model.hasStarted)) ? " \(model.timeText)" : ""
 
         if lastRendered?.symbol == symbol && lastRendered?.text == text { return }
         lastRendered = (symbol, text)
@@ -89,7 +90,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
-        menu.addItem(makeItem("显示主窗口", action: #selector(showMainWindow)))
+        if wm?.window?.isVisible == true && wm?.window?.isMiniaturized == false {
+            menu.addItem(makeItem("收起主窗口到灵动岛", action: #selector(dockToNotch)))
+        } else {
+            menu.addItem(makeItem("显示主窗口", action: #selector(showMainWindow)))
+        }
+
+        let notchItem = makeItem("刘海灵动岛倒计时", action: #selector(toggleNotch))
+        notchItem.state = UserDefaults.standard.bool(forKey: Key.notch) ? .on : .off
+        menu.addItem(notchItem)
 
         let miniItem = makeItem("迷你悬浮窗", action: #selector(toggleMini))
         miniItem.state = (wm?.isMini == true) ? .on : .off
@@ -120,11 +129,22 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func logExternal() { model?.logInterruption(internal: false) }
 
     @objc private func showMainWindow() {
-        NSApp.activate()
-        if wm?.window?.isMiniaturized == true {
-            wm?.window?.deminiaturize(nil)
+        wm?.showMainWindow()
+    }
+
+    @objc private func dockToNotch() {
+        wm?.dockToNotch()
+    }
+
+    @objc private func toggleNotch() {
+        let next = !UserDefaults.standard.bool(forKey: Key.notch)
+        UserDefaults.standard.set(next, forKey: Key.notch)
+        NotchController.shared.setEnabled(next)
+        lastRendered = nil
+        refresh()
+        if !next && !UserDefaults.standard.bool(forKey: Key.menuBar) {
+            wm?.showMainWindow()
         }
-        wm?.window?.makeKeyAndOrderFront(nil)
     }
 
     @objc private func toggleMini() {

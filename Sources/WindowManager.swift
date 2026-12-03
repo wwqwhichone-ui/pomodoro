@@ -2,7 +2,7 @@
 import AppKit
 import SwiftUI
 
-final class WindowManager: ObservableObject {
+final class WindowManager: NSObject, ObservableObject {
     static let shared = WindowManager()
 
     @Published private(set) var isOnIPad = false
@@ -11,6 +11,7 @@ final class WindowManager: ObservableObject {
     @Published private(set) var isMini = false
 
     private(set) weak var window: NSWindow?
+    var openMainWindowAction: (() -> Void)?
     private var observers: [NSObjectProtocol] = []
     private var autoFullScreened = false
     private var fullScreenPending = false
@@ -40,6 +41,7 @@ final class WindowManager: ObservableObject {
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers = []
         window = w
+        w.isReleasedWhenClosed = false
         w.isMovableByWindowBackground = true
         w.collectionBehavior.insert(.fullScreenPrimary)
         isFullScreen = w.styleMask.contains(.fullScreen)
@@ -181,6 +183,69 @@ final class WindowManager: ObservableObject {
         window?.level = (isMini || d.bool(forKey: Key.onTop)) ? .floating : .normal
     }
 
+    /// 唤起并聚焦主窗口（支持从刘海灵动岛、菜单栏或 Dock 重新打开）
+    func showMainWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let w = window {
+            if w.isMiniaturized {
+                w.deminiaturize(nil)
+            }
+            w.makeKeyAndOrderFront(nil)
+        } else {
+            openMainWindowAction?()
+            DispatchQueue.main.async { [weak self] in
+                self?.window?.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+
+    /// 收起主窗口到 MacBook 刘海灵动岛
+    func dockToNotch() {
+        guard let w = window else { return }
+        if isFullScreen {
+            afterExitFullScreen = { [weak self] in self?.dockToNotch() }
+            autoFullScreened = false
+            w.toggleFullScreen(nil)
+            return
+        }
+        rememberMacFrame()
+        w.orderOut(nil)
+        NotchController.shared.announceDocked()
+    }
+
+    /// 快捷键 ⌥⌘D：主窗可见时收起到灵动岛，已收起时重新唤出主窗
+    func toggleDockToNotch() {
+        if let w = window, w.isVisible, !w.isMiniaturized {
+            dockToNotch()
+        } else {
+            showMainWindow()
+        }
+    }
+
+    /// 点击左上角红色关闭按钮或按 ⌘W：开启灵动岛/菜单栏时隐藏主窗，否则退出应用
+    func closeOrDockMainWindow() {
+        if d.bool(forKey: Key.notch) {
+            dockToNotch()
+        } else if d.bool(forKey: Key.menuBar) {
+            if let w = window {
+                if isFullScreen {
+                    afterExitFullScreen = { [weak self] in self?.window?.orderOut(nil) }
+                    autoFullScreened = false
+                    w.toggleFullScreen(nil)
+                } else {
+                    rememberMacFrame()
+                    w.orderOut(nil)
+                }
+            }
+        } else {
+            NSApp.terminate(nil)
+        }
+    }
+
+    @objc private func handleCloseButton(_ sender: Any?) {
+        closeOrDockMainWindow()
+    }
+
     /// 迷你布局时隐藏红绿灯按钮
     func setCompactChrome(_ compact: Bool) {
         compactChrome = compact
@@ -191,6 +256,10 @@ final class WindowManager: ObservableObject {
         guard let w = window else { return }
         for b in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             w.standardWindowButton(b)?.isHidden = compactChrome
+        }
+        if let closeBtn = w.standardWindowButton(.closeButton) {
+            closeBtn.target = self
+            closeBtn.action = #selector(handleCloseButton(_:))
         }
     }
 
@@ -231,7 +300,8 @@ enum KeyMonitor {
         installed = true
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
             let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
-            guard mods.isEmpty, !e.isARepeat, !(NSApp.keyWindow?.firstResponder is NSText) else { return e }
+            let editingText = (e.window?.firstResponder is NSText) || (NSApp.keyWindow?.firstResponder is NSText)
+            guard mods.isEmpty, !e.isARepeat, !editingText else { return e }
             switch e.keyCode {
             case Code.space: model.toggle(); return nil
             case Code.minus: model.logInterruption(internal: true); return nil

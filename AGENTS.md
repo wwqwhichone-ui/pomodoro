@@ -14,8 +14,9 @@ macOS & Windows 桌面番茄钟。macOS 版采用原生 SwiftUI（拖到 Sidecar
 ```
 Sources/main.swift              App 入口、菜单命令
 Sources/Model.swift             Phase / Key / TaskItem（含优先级、DDL、Notion 字段）/ DayStats & DailyLogEntry / TimerModel（计时、任务、统计、跨天归档、合并 Notion）
-Sources/WindowManager.swift     屏幕识别（Sidecar）、自动全屏、发送到 iPad / 移回 Mac、迷你窗、全局快捷键
-Sources/MenuBarController.swift macOS 顶部菜单栏实时倒计时与快捷控制菜单
+Sources/WindowManager.swift     屏幕识别（Sidecar）、自动全屏、发送到 iPad / 移回 Mac、收起到灵动岛、迷你窗、全局快捷键
+Sources/NotchController.swift   MacBook 摄像头刘海灵动岛（刘海几何探测、反弯轮廓、鼠标穿透与悬停展开控制舱、完成/打断弹窗）
+Sources/MenuBarController.swift macOS 顶部菜单栏快捷控制菜单与状态同步
 Sources/NotionSync.swift        Notion URL/ID 提取、Schema 自动探测、分类排除、拉取 / 解析 / 回写、每日记录幂等/队列同步，配置 notion.json
 Sources/APIServer.swift         本机 HTTP 接口（路由、序列化，含 `/v1/notion/log-today`），配置 api.json
 Sources/Theme.swift             Theme（纸色 / 深咖）、Typo 字体、PressStyle

@@ -18,6 +18,7 @@ struct ContentView: View {
     @ObservedObject var wm: WindowManager
     @AppStorage(Key.appearance) private var appearance = "light"
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.openWindow) private var openWindow
     @State private var flash = false
 
     private var theme: Theme {
@@ -64,10 +65,12 @@ struct ContentView: View {
         .environment(\.theme, theme)
         .preferredColorScheme(preferredScheme)
         .onAppear {
+            wm.openMainWindowAction = { openWindow(id: "main") }
             KeyMonitor.install(model)
             NotionSync.shared.start(model: model)
             APIServer.shared.start(model: model)
             MenuBarController.shared.start(model: model, wm: wm)
+            NotchController.shared.start(model: model, wm: wm)
         }
         .onChange(of: model.finishToken) { flashScreen() }
     }
@@ -300,6 +303,7 @@ struct WindowToolbar: View {
                 ToolIcon(icon: "ipad.landscape", help: "发送到 iPad 并全屏（⌥⌘I）", s: s) { wm.sendToIPad() }
             }
             if !wm.isFullScreen {
+                ToolIcon(icon: "menubar.dock.rectangle", help: "收起主窗口到摄像头灵动岛（⌥⌘D）", s: s) { wm.dockToNotch() }
                 ToolIcon(icon: "pip.enter", help: "迷你悬浮窗（⌥⌘P）", s: s) { wm.setMini(true) }
                 ToolIcon(icon: onTop ? "pin.fill" : "pin", help: onTop ? "取消置顶" : "窗口置顶", s: s) { onTop.toggle() }
             }
@@ -361,6 +365,7 @@ private struct TimerSettings: View {
     @AppStorage(Key.autoStart) private var autoStart = false
     @AppStorage(Key.sound) private var sound = true
     @AppStorage(Key.autoFullScreen) private var autoFull = true
+    @AppStorage(Key.notch) private var showNotch = true
     @AppStorage(Key.menuBar) private var showMenuBar = true
     @AppStorage(Key.appearance) private var appearance = "light"
     @State private var confirmResetToday = false
@@ -394,13 +399,16 @@ private struct TimerSettings: View {
                 }
             }
             SettingGroup(title: "行为") {
+                SettingRow(title: "刘海灵动岛倒计时", detail: "在摄像头两侧实时显示倒计时，鼠标移入展开控制舱") {
+                    InkSwitch(isOn: $showNotch)
+                }
+                SettingRow(title: "菜单栏图标", detail: "在顶部状态栏右侧保留快捷控制入口") {
+                    InkSwitch(isOn: $showMenuBar)
+                }
                 SettingRow(title: "自动开始下一段", detail: "专注结束直接进入休息，休息结束直接开始专注") {
                     InkSwitch(isOn: $autoStart)
                 }
                 SettingRow(title: "结束提示音", detail: "每段结束时响三声") { InkSwitch(isOn: $sound) }
-                SettingRow(title: "菜单栏显示倒计时", detail: "在顶部状态栏实时显示剩余时间并快捷控制") {
-                    InkSwitch(isOn: $showMenuBar)
-                }
                 SettingRow(title: "拖到 iPad 自动全屏", detail: "窗口移到随航屏幕时自动进入全屏", divider: false) {
                     InkSwitch(isOn: $autoFull)
                 }
@@ -427,6 +435,10 @@ private struct TimerSettings: View {
         .onChange(of: short) { onChange() }
         .onChange(of: long) { onChange() }
         .onChange(of: every) { onChange() }
+        .onChange(of: showNotch) {
+            NotchController.shared.setEnabled(showNotch)
+            MenuBarController.shared.refresh()
+        }
         .onChange(of: showMenuBar) { MenuBarController.shared.setEnabled(showMenuBar) }
     }
 }
@@ -616,7 +628,8 @@ private struct MethodNotes: View {
     ]
     private let keys: [(String, String)] = [
         ("空格", "开始 / 暂停"), ("⌘R", "重置"), ("⇧⌘S", "跳过"), ("-", "内部打断"),
-        ("=", "外部打断"), ("⌥⌘I", "发送到 iPad"), ("⌥⌘M", "移回 Mac"), ("⌥⌘P", "迷你窗"),
+        ("=", "外部打断"), ("⌥⌘D", "灵动岛 / 主窗"), ("⌥⌘I", "发送到 iPad"), ("⌥⌘M", "移回 Mac"),
+        ("⌥⌘P", "迷你窗"), ("⌘W", "收起主窗口"),
     ]
 
     var body: some View {

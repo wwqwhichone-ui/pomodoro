@@ -30,6 +30,7 @@ enum Key {
     static let autoFullScreen = "autoFullScreenOnIPad"
     static let appearance = "appearance"
     static let menuBar = "showInMenuBar"
+    static let notch = "showInNotch"
     static let tasks = "tasks"
     static let currentTask = "currentTaskID"
     static let stats = "dayStats"
@@ -214,7 +215,7 @@ final class TimerModel: ObservableObject {
         d.register(defaults: [
             Key.focusMin: 25, Key.shortMin: 5, Key.longMin: 15, Key.longEvery: 4,
             Key.autoStart: false, Key.sound: true, Key.onTop: false, Key.autoFullScreen: true,
-            Key.appearance: "light", Key.menuBar: true,
+            Key.appearance: "light", Key.menuBar: true, Key.notch: true,
         ])
         let (loadedStats, expiredStats) = loadStats()
         stats = loadedStats

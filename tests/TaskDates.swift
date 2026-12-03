@@ -31,6 +31,8 @@ struct TaskDates {
         precondition(invalid?.title == "写周报 @2026-02-30" && invalid?.due == nil)
         let valid = model.addTask("写周报 @2028-02-29")
         precondition(valid?.title == "写周报" && valid?.due == day(2028, 2, 29))
+        let tagged = model.addTask("看论文 #Robotics ×3 P1 !")
+        precondition(tagged?.title == "看论文" && tagged?.tag == "Robotics" && tagged?.estimate == 3 && tagged?.priority == 1 && tagged?.isTop3 == true)
         print("Task deadline parsing passed.")
     }
 }

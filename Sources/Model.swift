@@ -31,6 +31,9 @@ enum Key {
     static let appearance = "appearance"
     static let menuBar = "showInMenuBar"
     static let notch = "showInNotch"
+    static let notchPlacement = "notchPlacement"
+    static let notchCompanionSide = "notchCompanionSide"
+    static let notchCustomOffset = "notchCustomOffsetX"
     static let tasks = "tasks"
     static let currentTask = "currentTaskID"
     static let stats = "dayStats"
@@ -216,6 +219,7 @@ final class TimerModel: ObservableObject {
             Key.focusMin: 25, Key.shortMin: 5, Key.longMin: 15, Key.longEvery: 4,
             Key.autoStart: false, Key.sound: true, Key.onTop: false, Key.autoFullScreen: true,
             Key.appearance: "light", Key.menuBar: true, Key.notch: true,
+            Key.notchPlacement: "auto", Key.notchCompanionSide: "right",
         ])
         let (loadedStats, expiredStats) = loadStats()
         stats = loadedStats

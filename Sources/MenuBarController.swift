@@ -99,6 +99,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let notchItem = makeItem("刘海灵动岛倒计时", action: #selector(toggleNotch))
         notchItem.state = UserDefaults.standard.bool(forKey: Key.notch) ? .on : .off
         menu.addItem(notchItem)
+        if UserDefaults.standard.bool(forKey: Key.notch) {
+            menu.addItem(makeItem("切换灵动岛位置（左 / 右 / 居中）", action: #selector(cycleNotchPosition)))
+        }
 
         let miniItem = makeItem("迷你悬浮窗", action: #selector(toggleMini))
         miniItem.state = (wm?.isMini == true) ? .on : .off
@@ -134,6 +137,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func dockToNotch() {
         wm?.dockToNotch()
+    }
+
+    @objc private func cycleNotchPosition() {
+        NotchController.shared.cyclePosition()
     }
 
     @objc private func toggleNotch() {

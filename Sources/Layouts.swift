@@ -366,12 +366,24 @@ private struct TimerSettings: View {
     @AppStorage(Key.sound) private var sound = true
     @AppStorage(Key.autoFullScreen) private var autoFull = true
     @AppStorage(Key.notch) private var showNotch = true
+    @AppStorage(Key.notchPlacement) private var notchPlacement = "auto"
     @AppStorage(Key.menuBar) private var showMenuBar = true
     @AppStorage(Key.appearance) private var appearance = "light"
+    @ObservedObject private var notch = NotchController.shared
     @State private var confirmResetToday = false
     @Environment(\.theme) private var t
 
     private var isClassic: Bool { focus == 25 && short == 5 && long == 15 && every == 4 }
+
+    private var notchLocationHint: String {
+        if notch.hasCustomOffset {
+            return "已按住顶部横向拖动自定义位置"
+        }
+        if let app = notch.detectedConflictApp, notchPlacement == "auto" {
+            return "已检测到 \(app) 占用刘海，自动切换为伴生副岛（也可按住灵动岛横向拖动）"
+        }
+        return "检测到 Token Monitor 等刘海应用时自动贴靠旁侧，也可按住灵动岛横向拖动"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -399,8 +411,33 @@ private struct TimerSettings: View {
                 }
             }
             SettingGroup(title: "行为") {
-                SettingRow(title: "刘海灵动岛倒计时", detail: "在摄像头两侧实时显示倒计时，鼠标移入展开控制舱") {
+                SettingRow(title: "刘海灵动岛倒计时", detail: "在摄像头两侧或旁侧副岛实时显示倒计时，悬停展开控制舱", divider: !showNotch) {
                     InkSwitch(isOn: $showNotch)
+                }
+                if showNotch {
+                    VStack(alignment: .leading, spacing: 6) {
+                        CapsuleTabs(
+                            items: [("auto", "自动避让"), ("right", "刘海右侧"), ("left", "刘海左侧"), ("center", "居中")],
+                            selection: $notchPlacement,
+                            fontSize: 11.5
+                        )
+                        .padding(.leading, -10)
+                        HStack(spacing: 6) {
+                            Text(notchLocationHint)
+                                .font(Typo.text(11))
+                                .foregroundColor(t.gray)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if notch.hasCustomOffset {
+                                Spacer(minLength: 4)
+                                Button("重置对齐") { notch.resetCustomOffset() }
+                                    .buttonStyle(.plain)
+                                    .font(Typo.text(11, .semibold))
+                                    .foregroundColor(t.accent(.focus))
+                            }
+                        }
+                    }
+                    .padding(.bottom, 9)
+                    Rectangle().fill(t.line).frame(height: 1)
                 }
                 SettingRow(title: "菜单栏图标", detail: "在顶部状态栏右侧保留快捷控制入口") {
                     InkSwitch(isOn: $showMenuBar)
@@ -438,6 +475,9 @@ private struct TimerSettings: View {
         .onChange(of: showNotch) {
             NotchController.shared.setEnabled(showNotch)
             MenuBarController.shared.refresh()
+        }
+        .onChange(of: notchPlacement) {
+            NotchController.shared.applyPlacementSetting(notchPlacement)
         }
         .onChange(of: showMenuBar) { MenuBarController.shared.setEnabled(showMenuBar) }
     }

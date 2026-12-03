@@ -5,6 +5,7 @@
 // - 岛外透明区域动态开启 ignoresMouseEvents，100% 穿透点击不遮挡菜单栏与应用标签页
 import AppKit
 import Combine
+import CoreGraphics
 import SwiftUI
 
 // MARK: - 屏幕与刘海几何探测
@@ -129,14 +130,20 @@ struct NotchToast: Equatable {
 
 final class NotchViewModel: ObservableObject {
     @Published var metrics: NotchMetrics
+    @Published var anchorX: CGFloat
+    @Published var wrapsPhysicalCamera: Bool
+    @Published var externalNotchOwner: String? = nil
     @Published var isExpanded = false
     @Published var isPickingTask = false
     @Published var isEditingText = false
     @Published var toast: NotchToast? = nil
     @Published var cardSize: CGSize = CGSize(width: 320, height: 32)
 
-    init(metrics: NotchMetrics) {
+    init(metrics: NotchMetrics, anchorX: CGFloat, wrapsPhysicalCamera: Bool, externalNotchOwner: String?) {
         self.metrics = metrics
+        self.anchorX = anchorX
+        self.wrapsPhysicalCamera = wrapsPhysicalCamera
+        self.externalNotchOwner = externalNotchOwner
     }
 }
 
@@ -150,10 +157,22 @@ private struct NotchCardSizeKey: PreferenceKey {
     }
 }
 
-final class NotchController: NSObject {
+final class NotchController: NSObject, ObservableObject {
     static let shared = NotchController()
 
     private static let canvasSize = NSSize(width: 480, height: 430)
+    private static let ignoredOwners: Set<String> = [
+        "Window Server", "Dock", "Control Center", "控制中心",
+        "SystemUIServer", "Notification Center", "通知中心",
+        "Spotlight", "loginwindow", "Wallpaper", "ScreenSaverEngine",
+    ]
+    private static let knownNotchApps: [String] = [
+        "token monitor", "notchnook", "boringnotch", "alcove",
+        "dynamiclake", "mediamate", "topnotch",
+    ]
+
+    @Published private(set) var detectedConflictApp: String? = nil
+    @Published private(set) var hasCustomOffset: Bool = false
 
     private weak var model: TimerModel?
     private weak var wm: WindowManager?
@@ -164,9 +183,17 @@ final class NotchController: NSObject {
     private var screenObservers: [NSObjectProtocol] = []
     private var globalMoveMonitor: Any?
     private var globalClickMonitor: Any?
+    private var globalUpMonitor: Any?
     private var localMoveMonitor: Any?
     private var localClickMonitor: Any?
+    private var localUpMonitor: Any?
     private var watchdogTimer: Timer?
+    private var conflictPollTimer: Timer?
+
+    private var dragArmed = false
+    private var isDraggingIsland = false
+    private var dragStartMouseX: CGFloat = 0
+    private var dragStartAnchorX: CGFloat = 0
 
     private var expandWorkItem: DispatchWorkItem?
     private var collapseWorkItem: DispatchWorkItem?
@@ -175,6 +202,7 @@ final class NotchController: NSObject {
     private var lastFinishToken: Int?
     private var lastSessionInternal = 0
     private var lastSessionExternal = 0
+    private let d = UserDefaults.standard
 
     var isEnabled: Bool { panel != nil }
 
@@ -229,16 +257,25 @@ final class NotchController: NSObject {
     func setEnabled(_ on: Bool) {
         if on {
             guard panel == nil else {
-                repositionPanel()
+                refreshConflictAndPosition()
                 return
             }
             guard let model, let wm,
                   let metrics = NotchMetrics.resolve(preferredScreen: wm.macScreen) else { return }
-            let viewModel = NotchViewModel(metrics: metrics)
+            hasCustomOffset = d.object(forKey: Key.notchCustomOffset) != nil
+            let conflict = Self.detectExternalNotchOwner(for: metrics)
+            detectedConflictApp = conflict
+            let placement = computePlacement(for: metrics, conflictOwner: conflict)
+            let viewModel = NotchViewModel(
+                metrics: metrics,
+                anchorX: placement.anchorX,
+                wrapsPhysicalCamera: placement.wrapsCamera,
+                externalNotchOwner: conflict
+            )
             self.vm = viewModel
 
             let p = NotchPanel(
-                contentRect: Self.panelFrame(for: metrics),
+                contentRect: Self.panelFrame(for: metrics, anchorX: placement.anchorX),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
@@ -266,7 +303,8 @@ final class NotchController: NSObject {
                 vm: viewModel,
                 onExpandImmediate: { [weak self] in self?.expandImmediate() },
                 onCollapseImmediate: { [weak self] in self?.collapseImmediate() },
-                onFocusQuickInput: { [weak p] in p?.makeKey() }
+                onFocusQuickInput: { [weak p] in p?.makeKey() },
+                onCyclePosition: { [weak self] in self?.cyclePosition() }
             )
             .environment(\.colorScheme, .dark)
             let host = FirstMouseHostingView(rootView: rootView)
@@ -280,6 +318,52 @@ final class NotchController: NSObject {
         } else {
             tearDown()
         }
+    }
+
+    /// 设置页切换位置模式（auto / right / left / center）
+    func applyPlacementSetting(_ mode: String) {
+        d.removeObject(forKey: Key.notchCustomOffset)
+        hasCustomOffset = false
+        if mode == "left" || mode == "right" {
+            d.set(mode, forKey: Key.notchCompanionSide)
+        }
+        d.set(mode, forKey: Key.notchPlacement)
+        refreshConflictAndPosition(animated: true)
+    }
+
+    /// 清除手动拖拽偏移，回到预设对齐点
+    func resetCustomOffset() {
+        d.removeObject(forKey: Key.notchCustomOffset)
+        hasCustomOffset = false
+        refreshConflictAndPosition(animated: true)
+    }
+
+    /// 灵动岛内一键换侧：有冲突时在刘海右/左侧间切换；无冲突时在居中/右侧/左侧间循环
+    func cyclePosition() {
+        guard let vm else { return }
+        d.removeObject(forKey: Key.notchCustomOffset)
+        hasCustomOffset = false
+        let m = vm.metrics
+        if vm.externalNotchOwner != nil {
+            let nextSide = (vm.anchorX >= m.centerX) ? "left" : "right"
+            d.set(nextSide, forKey: Key.notchCompanionSide)
+            if d.string(forKey: Key.notchPlacement) == "center" {
+                d.set("auto", forKey: Key.notchPlacement)
+            }
+        } else {
+            let cur = d.string(forKey: Key.notchPlacement) ?? "auto"
+            let next: String
+            switch cur {
+            case "auto", "center": next = "right"
+            case "right": next = "left"
+            default: next = "auto"
+            }
+            if next == "left" || next == "right" {
+                d.set(next, forKey: Key.notchCompanionSide)
+            }
+            d.set(next, forKey: Key.notchPlacement)
+        }
+        refreshConflictAndPosition(animated: true)
     }
 
     /// 收起主窗口时在摄像头处轻弹提示，让用户立刻看到灵动岛位置
@@ -357,24 +441,131 @@ final class NotchController: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
     }
 
-    // MARK: 屏幕监听与鼠标穿透/悬停追踪
+    // MARK: 第三方刘海应用冲突检测、伴生副岛定位与鼠标追踪
 
-    private static func panelFrame(for m: NotchMetrics) -> NSRect {
+    private static func defaultSideOffset(for m: NotchMetrics) -> CGFloat {
+        m.hasPhysicalNotch ? round(m.notchWidth / 2 + 162) : 170
+    }
+
+    private static func clampAnchorX(_ x: CGFloat, in m: NotchMetrics) -> CGFloat {
+        let margin = min(185, m.screenFrame.width * 0.25)
+        return min(max(x, m.screenFrame.minX + margin), m.screenFrame.maxX - margin)
+    }
+
+    static func detectExternalNotchOwner(for m: NotchMetrics) -> String? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        let myPID = Int(ProcessInfo.processInfo.processIdentifier)
+        let menuLayer = Int(CGWindowLevelForKey(.mainMenuWindow))
+        let primaryH = NSScreen.screens.first?.frame.height ?? m.screenFrame.height
+        let cgScreenTopY = primaryH - m.screenFrame.maxY
+
+        for w in list {
+            if let pid = w[kCGWindowOwnerPID as String] as? Int, pid == myPID { continue }
+            guard let layer = w[kCGWindowLayer as String] as? Int, layer >= menuLayer else { continue }
+            let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
+            if ignoredOwners.contains(owner) { continue }
+            guard let b = w[kCGWindowBounds as String] as? [String: Any],
+                  let bx = (b["X"] as? NSNumber)?.doubleValue,
+                  let by = (b["Y"] as? NSNumber)?.doubleValue,
+                  let bw = (b["Width"] as? NSNumber)?.doubleValue,
+                  let bh = (b["Height"] as? NSNumber)?.doubleValue else { continue }
+            guard bw >= 80, bh >= 18 else { continue }
+            guard abs(by - Double(cgScreenTopY)) <= 20 else { continue }
+            let minX = CGFloat(bx)
+            let maxX = CGFloat(bx + bw)
+            guard minX < m.centerX - 30 && maxX > m.centerX + 30 else { continue }
+            let lowerOwner = owner.lowercased()
+            let isKnown = knownNotchApps.contains { lowerOwner.contains($0) }
+            if isKnown || CGFloat(bw) < m.screenFrame.width - 40 {
+                return owner.isEmpty ? "其他刘海应用" : owner
+            }
+        }
+        return nil
+    }
+
+    private func computePlacement(for m: NotchMetrics, conflictOwner: String?) -> (anchorX: CGFloat, wrapsCamera: Bool) {
+        if d.object(forKey: Key.notchCustomOffset) != nil {
+            let offset = CGFloat(d.double(forKey: Key.notchCustomOffset))
+            let x = Self.clampAnchorX(m.centerX + offset, in: m)
+            let wraps = m.hasPhysicalNotch && abs(x - m.centerX) < 75 && conflictOwner == nil
+            return (x, wraps)
+        }
+
+        let mode = d.string(forKey: Key.notchPlacement) ?? "auto"
+        let sideOffset = Self.defaultSideOffset(for: m)
+        switch mode {
+        case "right":
+            return (Self.clampAnchorX(m.centerX + sideOffset, in: m), false)
+        case "left":
+            return (Self.clampAnchorX(m.centerX - sideOffset, in: m), false)
+        case "center":
+            return (m.centerX, m.hasPhysicalNotch)
+        default:
+            if conflictOwner != nil {
+                let isLeft = (d.string(forKey: Key.notchCompanionSide) == "left")
+                let x = Self.clampAnchorX(m.centerX + (isLeft ? -sideOffset : sideOffset), in: m)
+                return (x, false)
+            }
+            return (m.centerX, m.hasPhysicalNotch)
+        }
+    }
+
+    private static func panelFrame(for m: NotchMetrics, anchorX: CGFloat) -> NSRect {
         NSRect(
-            x: round(m.centerX - canvasSize.width / 2),
+            x: round(anchorX - canvasSize.width / 2),
             y: m.screenFrame.maxY - canvasSize.height,
             width: canvasSize.width,
             height: canvasSize.height
         )
     }
 
-    private func repositionPanel() {
+    func refreshConflictAndPosition(animated: Bool = false) {
         guard let panel, let vm,
-              let next = NotchMetrics.resolve(preferredScreen: wm?.macScreen) else { return }
-        if vm.metrics != next {
-            vm.metrics = next
+              let nextMetrics = NotchMetrics.resolve(preferredScreen: wm?.macScreen) else { return }
+        let conflict = Self.detectExternalNotchOwner(for: nextMetrics)
+        if detectedConflictApp != conflict {
+            detectedConflictApp = conflict
         }
-        let target = Self.panelFrame(for: next)
+        if vm.externalNotchOwner != conflict {
+            vm.externalNotchOwner = conflict
+        }
+        if vm.metrics != nextMetrics {
+            vm.metrics = nextMetrics
+        }
+        let p = computePlacement(for: nextMetrics, conflictOwner: conflict)
+        if vm.wrapsPhysicalCamera != p.wrapsCamera {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                vm.wrapsPhysicalCamera = p.wrapsCamera
+            }
+        }
+        if vm.anchorX != p.anchorX {
+            vm.anchorX = p.anchorX
+        }
+        let target = Self.panelFrame(for: nextMetrics, anchorX: p.anchorX)
+        if panel.frame != target {
+            panel.setFrame(target, display: true, animate: animated)
+        }
+    }
+
+    private func applyCustomDragAnchor(_ rawX: CGFloat) {
+        guard let panel, let vm else { return }
+        let m = vm.metrics
+        var clamped = Self.clampAnchorX(rawX, in: m)
+        // 无冲突时拖回摄像头附近自动磁吸居中
+        if vm.externalNotchOwner == nil && abs(clamped - m.centerX) < 16 {
+            clamped = m.centerX
+        }
+        let offset = clamped - m.centerX
+        d.set(Double(offset), forKey: Key.notchCustomOffset)
+        if !hasCustomOffset { hasCustomOffset = true }
+        let wraps = m.hasPhysicalNotch && abs(offset) < 75 && vm.externalNotchOwner == nil
+        if vm.wrapsPhysicalCamera != wraps {
+            vm.wrapsPhysicalCamera = wraps
+        }
+        vm.anchorX = clamped
+        let target = Self.panelFrame(for: m, anchorX: clamped)
         if panel.frame != target {
             panel.setFrame(target, display: true)
         }
@@ -383,11 +574,12 @@ final class NotchController: NSObject {
     private var hitScreenRect: NSRect {
         guard let vm else { return .zero }
         let m = vm.metrics
-        let w = max(130, vm.cardSize.width)
+        let cx = round(vm.anchorX)
+        let w = max(96, vm.cardSize.width)
         let h = max(m.notchHeight, vm.cardSize.height)
         if vm.isExpanded {
             return NSRect(
-                x: m.centerX - w / 2 - 10,
+                x: cx - w / 2 - 10,
                 y: m.screenFrame.maxY - h - 10,
                 width: w + 20,
                 height: h + 10
@@ -395,14 +587,14 @@ final class NotchController: NSObject {
         }
         if vm.toast != nil {
             return NSRect(
-                x: m.centerX - w / 2 - 4,
+                x: cx - w / 2 - 4,
                 y: m.screenFrame.maxY - h - 4,
                 width: w + 8,
                 height: h + 4
             )
         }
         return NSRect(
-            x: m.centerX - w / 2,
+            x: cx - w / 2,
             y: m.screenFrame.maxY - h - 2,
             width: w,
             height: h + 2
@@ -418,7 +610,7 @@ final class NotchController: NSObject {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.repositionPanel()
+                self?.refreshConflictAndPosition()
             }
         )
         screenObservers.append(
@@ -427,25 +619,87 @@ final class NotchController: NSObject {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.repositionPanel()
+                self?.refreshConflictAndPosition()
                 self?.panel?.orderFrontRegardless()
                 self?.evaluatePointer()
             }
         )
 
-        globalMoveMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
-            self?.evaluatePointer()
+        let poll = Timer(timeInterval: 4.0, repeats: true) { [weak self] _ in
+            guard let self, !self.isDraggingIsland else { return }
+            self.refreshConflictAndPosition(animated: true)
+        }
+        RunLoop.main.add(poll, forMode: .common)
+        conflictPollTimer = poll
+
+        globalMoveMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] e in
+            self?.handlePointerMove(event: e)
         }
         localMoveMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] e in
-            self?.evaluatePointer()
+            self?.handlePointerMove(event: e)
             return e
         }
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             self?.handleOutsideClickIfNeeded()
         }
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] e in
+            if e.type == .leftMouseDown {
+                self?.armTopDragIfNeeded()
+            }
             self?.handleOutsideClickIfNeeded()
             return e
+        }
+        globalUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] _ in
+            self?.finishTopDragIfNeeded()
+        }
+        localUpMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] e in
+            self?.finishTopDragIfNeeded()
+            return e
+        }
+    }
+
+    private func armTopDragIfNeeded() {
+        guard let vm, !vm.isEditingText else { return }
+        let loc = NSEvent.mouseLocation
+        let topH = max(vm.metrics.notchHeight + 8, 40)
+        let topStrip = NSRect(
+            x: hitScreenRect.minX,
+            y: vm.metrics.screenFrame.maxY - topH,
+            width: hitScreenRect.width,
+            height: topH
+        )
+        if topStrip.contains(loc) {
+            dragArmed = true
+            isDraggingIsland = false
+            dragStartMouseX = loc.x
+            dragStartAnchorX = vm.anchorX
+        }
+    }
+
+    private func handlePointerMove(event: NSEvent) {
+        if dragArmed && event.type == .leftMouseDragged {
+            let dx = NSEvent.mouseLocation.x - dragStartMouseX
+            if !isDraggingIsland && abs(dx) > 5 {
+                isDraggingIsland = true
+                expandWorkItem?.cancel()
+                expandWorkItem = nil
+                collapseWorkItem?.cancel()
+                collapseWorkItem = nil
+            }
+            if isDraggingIsland {
+                applyCustomDragAnchor(dragStartAnchorX + dx)
+                return
+            }
+        }
+        evaluatePointer()
+    }
+
+    private func finishTopDragIfNeeded() {
+        guard dragArmed else { return }
+        dragArmed = false
+        if isDraggingIsland {
+            isDraggingIsland = false
+            evaluatePointer()
         }
     }
 
@@ -455,10 +709,14 @@ final class NotchController: NSObject {
             NSWorkspace.shared.notificationCenter.removeObserver($0)
         }
         screenObservers.removeAll()
+        conflictPollTimer?.invalidate()
+        conflictPollTimer = nil
         if let m = globalMoveMonitor { NSEvent.removeMonitor(m); globalMoveMonitor = nil }
         if let m = localMoveMonitor { NSEvent.removeMonitor(m); localMoveMonitor = nil }
         if let m = globalClickMonitor { NSEvent.removeMonitor(m); globalClickMonitor = nil }
         if let m = localClickMonitor { NSEvent.removeMonitor(m); localClickMonitor = nil }
+        if let m = globalUpMonitor { NSEvent.removeMonitor(m); globalUpMonitor = nil }
+        if let m = localUpMonitor { NSEvent.removeMonitor(m); localUpMonitor = nil }
         stopWatchdog()
     }
 
@@ -517,7 +775,7 @@ final class NotchController: NSObject {
     }
 
     private func evaluatePointer() {
-        guard let panel, let vm else { return }
+        guard !isDraggingIsland, let panel, let vm else { return }
         let loc = NSEvent.mouseLocation
         let inside = hitScreenRect.contains(loc)
 
@@ -613,6 +871,7 @@ private struct NotchIslandContainer: View {
     let onExpandImmediate: () -> Void
     let onCollapseImmediate: () -> Void
     let onFocusQuickInput: () -> Void
+    let onCyclePosition: () -> Void
 
     @State private var quickDraft = ""
     @FocusState private var quickInputFocused: Bool
@@ -713,7 +972,7 @@ private struct NotchIslandContainer: View {
     @ViewBuilder
     private var compactContent: some View {
         let active = model.isRunning || model.hasStarted
-        if m.hasPhysicalNotch {
+        if vm.wrapsPhysicalCamera {
             let wingW: CGFloat = active ? 76 : 62
             HStack(spacing: 0) {
                 // 左翼：进度细环 + 阶段状态
@@ -777,8 +1036,8 @@ private struct NotchIslandContainer: View {
             .contentShape(Rectangle())
             .onTapGesture { onExpandImmediate() }
         } else {
-            // 无刘海显示器（外接屏 / 旧款 Mac）：顶部居中紧凑灵动胶囊
-            HStack(spacing: 8) {
+            // 伴生副岛模式（避让 Token Monitor 等刘海应用）或无刘海显示器：顶部贴边紧凑灵动胶囊
+            HStack(spacing: 6.5) {
                 if active {
                     NotchMiniRing(
                         progress: model.progress,
@@ -786,22 +1045,35 @@ private struct NotchIslandContainer: View {
                         color: isPaused ? NotchPalette.paused : accent,
                         size: 14
                     )
+                    Text(isPaused ? "暂停" : shortPhaseTitle)
+                        .font(Typo.text(11, .semibold))
+                        .foregroundColor(isPaused ? NotchPalette.paused : NotchPalette.ink.opacity(0.88))
+                        .lineLimit(1)
                 } else {
                     Image(systemName: model.phase.symbol)
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundColor(accent)
+                    if model.stats.completed > 0 {
+                        Text("\(model.stats.completed)")
+                            .font(Typo.display(12.5))
+                            .monospacedDigit()
+                            .foregroundColor(NotchPalette.gray)
+                    }
                 }
-                Text(isPaused ? "已暂停" : model.phase.title)
-                    .font(Typo.text(11, .semibold))
-                    .foregroundColor(isPaused ? NotchPalette.paused : NotchPalette.gray)
                 Text(model.timeText)
-                    .font(Typo.display(16))
+                    .font(Typo.display(active ? 16 : 15))
                     .monospacedDigit()
-                    .foregroundColor(active ? NotchPalette.ink : NotchPalette.ink.opacity(0.65))
+                    .foregroundColor(
+                        isPaused
+                            ? NotchPalette.paused
+                            : (active ? NotchPalette.ink : NotchPalette.ink.opacity(0.65))
+                    )
+                    .lineLimit(1)
+                    .fixedSize()
                     .contentTransition(.numericText(countsDown: true))
                     .animation(.snappy(duration: 0.25), value: model.timeText)
             }
-            .padding(.horizontal, earRadius + 14)
+            .padding(.horizontal, earRadius + 11)
             .frame(height: m.notchHeight)
             .contentShape(Rectangle())
             .onTapGesture { onExpandImmediate() }
@@ -811,10 +1083,10 @@ private struct NotchIslandContainer: View {
     // MARK: 2. 灵动弹窗提示态（完成番茄 / 打断确认 / 收起引导）
 
     private func toastContent(_ toast: NotchToast) -> some View {
-        let totalW = max(360, m.notchWidth + 190)
+        let totalW: CGFloat = vm.wrapsPhysicalCamera ? max(360, m.notchWidth + 190) : 336
         let toastAccent = NotchPalette.accent(toast.phase)
         return VStack(spacing: 0) {
-            if m.hasPhysicalNotch {
+            if vm.wrapsPhysicalCamera {
                 let sideW = (totalW - m.notchWidth) / 2
                 HStack(spacing: 0) {
                     HStack(spacing: 5) {
@@ -894,11 +1166,11 @@ private struct NotchIslandContainer: View {
     // MARK: 3. 悬停展开控制舱
 
     private var expandedContent: some View {
-        let totalW = max(408, m.notchWidth + 228)
-        let sideW = m.hasPhysicalNotch ? (totalW - m.notchWidth) / 2 : 0
+        let totalW: CGFloat = vm.wrapsPhysicalCamera ? max(408, m.notchWidth + 228) : 356
+        let sideW = vm.wrapsPhysicalCamera ? (totalW - m.notchWidth) / 2 : 0
         return VStack(alignment: .leading, spacing: 10) {
-            // 第一行：摄像头两侧状态栏（阶段切换 + 今日番茄数 + 唤起主窗）
-            if m.hasPhysicalNotch {
+            // 第一行：顶部状态栏（阶段切换 + 今日番茄数 + 位置换侧 + 唤起主窗）
+            if vm.wrapsPhysicalCamera {
                 HStack(spacing: 0) {
                     phaseStrip
                         .padding(.leading, earRadius + 8)
@@ -917,7 +1189,7 @@ private struct NotchIslandContainer: View {
                     headerRightActions
                 }
                 .padding(.horizontal, earRadius + 12)
-                .padding(.top, 8)
+                .frame(height: max(30, m.notchHeight))
             }
 
             // 第二行：大号倒计时 + 状态预计时间 + 核心控制按钮
@@ -983,8 +1255,15 @@ private struct NotchIslandContainer: View {
         }
     }
 
+    private var positionHelpText: String {
+        if let app = vm.externalNotchOwner {
+            return "已自动避让 \(app) · 点击切换刘海左/右侧（也可按住顶部横向拖动微调）"
+        }
+        return "切换灵动岛位置：居中摄像头 / 刘海右侧 / 刘海左侧（也可按住顶部横向拖动）"
+    }
+
     private var headerRightActions: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             Spacer(minLength: 0)
             HStack(spacing: 3) {
                 Circle()
@@ -995,10 +1274,24 @@ private struct NotchIslandContainer: View {
                     .monospacedDigit()
                     .foregroundColor(NotchPalette.ink)
             }
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 6.5)
             .frame(height: 21)
             .background(Capsule().fill(NotchPalette.cardFill))
             .help("今日已完成 \(model.stats.completed) 个番茄")
+
+            Button {
+                onCyclePosition()
+            } label: {
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundColor(NotchPalette.ink)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(NotchPalette.cardFill))
+                    .overlay(Circle().strokeBorder(NotchPalette.line, lineWidth: 1))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PressStyle())
+            .help(positionHelpText)
 
             Button {
                 wm.showMainWindow()
